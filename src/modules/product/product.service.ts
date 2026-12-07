@@ -44,6 +44,8 @@ import { User } from '../user/user.model';
 import Auction from '../auction/auction.model';
 import AuctionProduct from '../AuctionProduct/AuctionProduct.model';
 import Category from '../category/category.model';
+import { Cart } from '../cart/cart.model';
+import Order from '../order/order.model';
 import { IBulkProductRow, IBulkUploadResult, IProduct } from './product.interface';
 import Product from './product.model';
 
@@ -803,9 +805,44 @@ const deleteProduct = async (id: string, email: string) => {
     throw new AppError('Product not found', StatusCodes.NOT_FOUND);
   }
 
-  // if (!['available', 'unsold', 'unavailable'].includes(product.inventoryStatus)) {
-  //   throw new AppError('Only inactive inventory can be deleted', StatusCodes.BAD_REQUEST);
-  // }
+  // Items that are live in an auction, awaiting payment, or already sold/ordered are
+  // tied to bids, invoices and pickups, so they must not be deleted from under them.
+  const blockingLot = await AuctionProduct.findOne({
+    productId: product._id,
+    status: { $in: ['active', 'payment_pending', 'payment_failed', 'sold'] },
+  }).select('status');
+
+  if (blockingLot) {
+    throw new AppError(
+      `This item cannot be deleted while its auction lot is "${blockingLot.status}". Cancel or close the auction first.`,
+      StatusCodes.BAD_REQUEST,
+    );
+  }
+
+  const hasOrders = await Order.exists({ 'items.product': product._id });
+  if (hasOrders) {
+    throw new AppError(
+      'This item cannot be deleted because customers have ordered it.',
+      StatusCodes.BAD_REQUEST,
+    );
+  }
+
+  // Clean up references that would otherwise point at a missing product:
+  // lots in upcoming auctions, and customers' carts/wishlists.
+  const upcomingLots = await AuctionProduct.find({
+    productId: product._id,
+    status: 'upcoming',
+  }).select('_id auctionId');
+
+  if (upcomingLots.length) {
+    await AuctionProduct.deleteMany({ _id: { $in: upcomingLots.map((lot) => lot._id) } });
+    await Auction.updateMany(
+      { _id: { $in: upcomingLots.map((lot) => lot.auctionId) } },
+      { $pull: { products: product._id } },
+    );
+  }
+
+  await Cart.deleteMany({ productId: product._id });
 
   if (product.images?.length) {
     await Promise.all(product.images.map((image) => deleteFromCloudinary(image.public_id)));

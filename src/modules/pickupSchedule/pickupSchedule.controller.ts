@@ -2,6 +2,9 @@ import { StatusCodes } from 'http-status-codes';
 import catchAsync from '../../utils/catchAsync';
 import sendResponse from '../../utils/sendResponse';
 import pickupScheduleService from './pickupSchedule.service';
+import AppError from '../../errors/AppError';
+import { User } from '../user/user.model';
+import { USER_ROLE } from '../user/user.constant';
 
 const getAuctionPickupSchedule = catchAsync(async (req, res) => {
   const { auctionId } = req.params;
@@ -16,7 +19,21 @@ const getAuctionPickupSchedule = catchAsync(async (req, res) => {
 });
 
 const requestForPickupSchedule = catchAsync(async (req, res) => {
-  const result = await pickupScheduleService.requestForPickupSchedule(req.body);
+  const { email, role } = req.user;
+  const user = await User.findOne({ email }).select('_id');
+
+  if (!user) {
+    throw new AppError('User not found', StatusCodes.NOT_FOUND);
+  }
+
+  // Customers can only request pickups for themselves; the userId in the body is
+  // honored for admins only (e.g. booking on a customer's behalf).
+  const userId = role === USER_ROLE.ADMIN && req.body.userId ? req.body.userId : user._id.toString();
+
+  const result = await pickupScheduleService.requestForPickupSchedule({
+    ...req.body,
+    userId,
+  });
 
   sendResponse(res, {
     statusCode: StatusCodes.OK,

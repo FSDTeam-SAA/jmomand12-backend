@@ -5,8 +5,12 @@ import { USER_ROLE } from '../user/user.constant';
 
 const router = Router();
 
-router.post('/', pickupScheduleController.requestForPickupSchedule);
-router.get('/all', pickupScheduleController.getAllPickupSchedules);
+router.post(
+  '/',
+  auth(USER_ROLE.USER, USER_ROLE.ADMIN),
+  pickupScheduleController.requestForPickupSchedule,
+);
+router.get('/all', auth(USER_ROLE.ADMIN), pickupScheduleController.getAllPickupSchedules);
 router.get(
   '/my-requests',
   auth(USER_ROLE.USER),
@@ -14,7 +18,11 @@ router.get(
 );
 
 router.get('/:auctionId', pickupScheduleController.getAuctionPickupSchedule);
-router.patch('/:id/status', pickupScheduleController.updatePickupScheduleStatus);
+router.patch(
+  '/:id/status',
+  auth(USER_ROLE.ADMIN),
+  pickupScheduleController.updatePickupScheduleStatus,
+);
 
 const pickupScheduleRouter = router;
 export default pickupScheduleRouter;

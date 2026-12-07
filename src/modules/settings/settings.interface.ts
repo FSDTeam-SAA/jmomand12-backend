@@ -7,4 +7,6 @@ export interface ISettings {
   stateTaxRate: number;
   stateTaxState?: string;
   stateTaxLabel?: string;
+  // true once an admin has explicitly saved a tax rate (so 0% is a real choice)
+  stateTaxConfigured?: boolean;
 }

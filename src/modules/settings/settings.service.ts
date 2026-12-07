@@ -24,6 +24,7 @@ const updateSettings = async (payload: Partial<ISettings>) => {
       throw new AppError('State tax rate must be a non-negative number', StatusCodes.BAD_REQUEST);
     }
     updateData.stateTaxRate = stateTaxRate;
+    updateData.stateTaxConfigured = true;
   }
   if (payload.stateTaxState !== undefined) updateData.stateTaxState = payload.stateTaxState;
   if (payload.stateTaxLabel !== undefined) updateData.stateTaxLabel = payload.stateTaxLabel;

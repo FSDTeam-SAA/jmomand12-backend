@@ -49,9 +49,13 @@ export const calculateAuctionInvoiceCharges = (params: {
   // Virginia Sales Tax: default 5.5% on taxable amount (winningBid + buyerPremium)
   const stateTaxRate =
     params.stateTaxRate ??
-    (params.settings?.stateTaxRate && Number(params.settings.stateTaxRate) > 0
-      ? Number(params.settings.stateTaxRate)
-      : AUCTION_FEE_RATES.VIRGINIA_SALES_TAX_RATE);
+    (params.settings?.stateTaxConfigured &&
+    Number.isFinite(Number(params.settings.stateTaxRate))
+      ? // Admin explicitly saved a rate, so honor it even when it is 0%.
+        Number(params.settings.stateTaxRate)
+      : params.settings?.stateTaxRate && Number(params.settings.stateTaxRate) > 0
+        ? Number(params.settings.stateTaxRate)
+        : AUCTION_FEE_RATES.VIRGINIA_SALES_TAX_RATE);
   const stateTaxState =
     params.settings?.stateTaxState || AUCTION_FEE_RATES.DEFAULT_STATE;
   const stateTaxLabel =

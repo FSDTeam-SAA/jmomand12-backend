@@ -41,6 +41,10 @@ const settingsSchema = new Schema<ISettings>(
       type: String,
       trim: true,
     },
+    stateTaxConfigured: {
+      type: Boolean,
+      default: false,
+    },
   },
   {
     timestamps: true,

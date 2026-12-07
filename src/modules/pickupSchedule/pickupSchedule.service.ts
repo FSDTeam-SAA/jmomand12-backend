@@ -16,11 +16,13 @@ const getAuctionPickupSchedule = async (auctionId: string) => {
 const requestForPickupSchedule = async ({
   userId,
   auctionId,
+  productId,
   pickupDate,
   pickupTime,
 }: {
   userId: string;
   auctionId: string;
+  productId?: string;
   pickupDate: string;
   pickupTime: string;
 }) => {
@@ -86,34 +88,57 @@ const requestForPickupSchedule = async ({
   }
 
   // -----------------------------
-  // Find auction product won by this user
+  // Find the auction product (lot) this request is for
   // -----------------------------
-  const auctionProduct = await AuctionProduct.findOne({
+  // A winner can win several lots in one auction. When the client says which product
+  // the request is for, use that lot; otherwise pick the first paid lot that does not
+  // have an active request yet.
+  const wonLots = await AuctionProduct.find({
     auctionId,
     'highestBid.bidder': userId,
+    ...(productId ? { productId } : {}),
   });
 
-  if (!auctionProduct) {
+  if (!wonLots.length) {
     throw new AppError('You are not the winner of this auction.', StatusCodes.NOT_FOUND);
   }
 
   // Optional: Payment check
-  if (auctionProduct.paymentStatus !== 'paid') {
+  const paidLots = wonLots.filter((lot) => lot.paymentStatus === 'paid');
+  if (!paidLots.length) {
     throw new AppError(
       'Please complete payment before requesting pickup.',
       StatusCodes.BAD_REQUEST,
     );
   }
 
-  // Duplicate request check
-  const existingRequest = await PickupSchedule.findOne({
+  const existingRequests = await PickupSchedule.find({
     userId,
     auctionId,
-    auctionProductId: auctionProduct._id,
+    auctionProductId: { $in: paidLots.map((lot) => lot._id) },
   });
+  const requestByLot = new Map(
+    existingRequests.map((request) => [request.auctionProductId.toString(), request]),
+  );
 
-  if (existingRequest) {
+  const isResubmittable = (status?: string) => status === 'rejected' || status === 'cancelled';
+
+  const auctionProduct =
+    paidLots.find((lot) => !requestByLot.has(lot._id.toString())) ??
+    paidLots.find((lot) => isResubmittable(requestByLot.get(lot._id.toString())?.status));
+
+  if (!auctionProduct) {
     throw new AppError('Pickup request already exists.', StatusCodes.CONFLICT);
+  }
+
+  // A rejected or cancelled request can be re-submitted with a new slot.
+  const existingRequest = requestByLot.get(auctionProduct._id.toString());
+  if (existingRequest) {
+    existingRequest.pickupDate = pickupDate;
+    existingRequest.pickupTime = pickupTime;
+    existingRequest.status = 'requested';
+    await existingRequest.save();
+    return existingRequest;
   }
 
   // Create pickup request
@@ -127,18 +152,20 @@ const requestForPickupSchedule = async ({
   });
 };
 
-const getAllPickupSchedules = async () => {
-  return await PickupSchedule.find()
-    .populate('userId', 'firstName lastName email image')
+const populateAdminSchedule = (query: any) =>
+  query
+    .populate('userId', 'firstName lastName email phone image')
     .populate('auctionId', 'auctionId title status')
     .populate({
       path: 'auctionProductId',
       populate: {
         path: 'productId',
-        select: 'title inventoryId images',
+        select: 'title inventoryId images category categoryImage condition price',
       },
-    })
-    .sort({ createdAt: -1 });
+    });
+
+const getAllPickupSchedules = async () => {
+  return await populateAdminSchedule(PickupSchedule.find()).sort({ createdAt: -1 });
 };
 
 const getMyRequestForPickupProduct = async (email: string) => {
@@ -162,7 +189,26 @@ const getMyRequestForPickupProduct = async (email: string) => {
     .sort({ createdAt: -1 });
 };
 
+const ALLOWED_STATUSES = ['requested', 'approved', 'rejected', 'completed', 'cancelled'] as const;
+
+// Keeps the auction lot's pickupStatus (shown in the customer's bid dashboard) in step
+// with the admin's decision on the request.
+const LOT_PICKUP_STATUS: Record<string, 'pending' | 'scheduled' | 'completed'> = {
+  requested: 'pending',
+  approved: 'scheduled',
+  rejected: 'pending',
+  cancelled: 'pending',
+  completed: 'completed',
+};
+
 const updatePickupScheduleStatus = async (id: string, status: string) => {
+  if (!ALLOWED_STATUSES.includes(status as (typeof ALLOWED_STATUSES)[number])) {
+    throw new AppError(
+      `Invalid status. Allowed values: ${ALLOWED_STATUSES.join(', ')}`,
+      StatusCodes.BAD_REQUEST,
+    );
+  }
+
   const schedule = await PickupSchedule.findById(id);
 
   if (!schedule) {
@@ -177,7 +223,17 @@ const updatePickupScheduleStatus = async (id: string, status: string) => {
     );
   }
 
-  return await PickupSchedule.findByIdAndUpdate(id, { status }, { new: true });
+  schedule.status = status as (typeof ALLOWED_STATUSES)[number];
+  await schedule.save();
+
+  await AuctionProduct.updateOne(
+    { _id: schedule.auctionProductId },
+    { pickupStatus: LOT_PICKUP_STATUS[status] },
+  );
+
+  // Return the fully populated record, so the admin screen keeps showing
+  // customer/product details after a status change.
+  return await populateAdminSchedule(PickupSchedule.findById(id));
 };
 
 const pickupScheduleService = {
