@@ -1,6 +1,7 @@
 import { v2 as cloudinary } from 'cloudinary';
 import { StatusCodes } from 'http-status-codes';
 import fs from 'fs';
+import path from 'path';
 import config from '../config';
 import logger from '../logger';
 import AppError from '../errors/AppError';
@@ -15,9 +16,13 @@ cloudinary.config({
 // upload file
 export const uploadToCloudinary = async (filePath: string, folder: string) => {
   try {
+    // HEIC/HEIF (iPhone/iPad) is only viewable in Safari, so store it as JPG.
+    const isHeic = /^\.(heic|heif)$/i.test(path.extname(filePath));
+
     const result = await cloudinary.uploader.upload(filePath, {
       folder,
       resource_type: 'auto',
+      ...(isHeic ? { format: 'jpg' } : {}),
     });
 
     // delete local file after upload
