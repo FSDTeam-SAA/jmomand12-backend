@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import productController from './product.controller';
-import { upload } from '../../middleware/multer.middleware';
+import { cleanupUploadedFiles, upload } from '../../middleware/multer.middleware';
 import auth from '../../middleware/auth';
 import { USER_ROLE } from '../user/user.constant';
 
@@ -8,6 +8,8 @@ const router = Router();
 
 router.post(
   '/',
+  auth(USER_ROLE.ADMIN),
+  cleanupUploadedFiles,
   upload.fields([
     {
       name: 'images',
@@ -18,7 +20,6 @@ router.post(
       maxCount: 1,
     },
   ]),
-  auth(USER_ROLE.ADMIN),
   productController.creteNewProduct,
 );
 
@@ -46,8 +47,9 @@ router.get(
 router.get('/:id', productController.getProductDetails);
 router.patch(
   '/:id',
-  upload.array('images', 5),
   auth(USER_ROLE.ADMIN),
+  cleanupUploadedFiles,
+  upload.array('images', 5),
   productController.updateProduct,
 );
 router.delete('/:id', auth(USER_ROLE.ADMIN), productController.deleteProduct);
