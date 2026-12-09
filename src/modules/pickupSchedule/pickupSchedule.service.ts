@@ -4,6 +4,8 @@ import Auction from '../auction/auction.model';
 import PickupSchedule from './pickupSchedule.model';
 import AuctionProduct from '../AuctionProduct/AuctionProduct.model';
 import { User } from '../user/user.model';
+import Settings from '../settings/settings.model';
+import Invoice from '../invoice/invoice.model';
 
 const getAuctionPickupSchedule = async (auctionId: string) => {
   const auction = await Auction.findById(auctionId);
@@ -11,6 +13,48 @@ const getAuctionPickupSchedule = async (auctionId: string) => {
     throw new Error('Auction not found');
   }
   return auction.pickupSchedule;
+};
+
+// Fee for choosing a date outside the pickup window: a % of what the customer paid for
+// this item (the invoice total), using the admin-configured percentage.
+const buildAlternativeFee = async ({
+  isAlternativeDate,
+  userId,
+  auctionId,
+  auctionProduct,
+}: {
+  isAlternativeDate: boolean;
+  userId: string;
+  auctionId: string;
+  auctionProduct: any;
+}) => {
+  if (!isAlternativeDate) {
+    return { isAlternativeDate: false, feePercent: 0, feeAmount: 0, feeStatus: 'none' as const };
+  }
+
+  const [settings, invoice] = await Promise.all([
+    Settings.findOne({ key: 'platform' }).select('latePickupFeePercent').lean(),
+    Invoice.findOne({
+      auction: auctionId,
+      product: auctionProduct.productId,
+      customer: userId,
+      status: 'paid',
+    })
+      .select('totalAmount')
+      .lean(),
+  ]);
+
+  const feePercent = settings?.latePickupFeePercent ?? 10;
+  const baseAmount =
+    invoice?.totalAmount ?? auctionProduct.soldPrice ?? auctionProduct.highestBid?.amount ?? 0;
+  const feeAmount = Math.round(baseAmount * feePercent) / 100;
+
+  return {
+    isAlternativeDate: true,
+    feePercent,
+    feeAmount,
+    feeStatus: feeAmount > 0 ? ('pending' as const) : ('none' as const),
+  };
 };
 
 const requestForPickupSchedule = async ({
@@ -40,28 +84,36 @@ const requestForPickupSchedule = async ({
   }
 
   // -----------------------------
-  // Validate pickup date
+  // Validate pickup date / time
   // -----------------------------
+  // Dates and times inside the auction's pickup window are free. A customer may also
+  // ask for a different future date; that request is flagged as an alternative date and
+  // carries the warehouse fee (which the admin can waive).
   const selectedDate = new Date(pickupDate);
   const startDate = new Date(schedule.startDate);
   const endDate = new Date(schedule.endDate);
+  const today = new Date();
+
+  if (Number.isNaN(selectedDate.getTime())) {
+    throw new AppError('Please choose a valid pickup date.', StatusCodes.BAD_REQUEST);
+  }
 
   // Compare only date portion
   selectedDate.setHours(0, 0, 0, 0);
   startDate.setHours(0, 0, 0, 0);
   endDate.setHours(0, 0, 0, 0);
+  today.setHours(0, 0, 0, 0);
 
-  if (selectedDate < startDate || selectedDate > endDate) {
-    throw new AppError(
-      'Selected pickup date is outside the allowed schedule.',
-      StatusCodes.BAD_REQUEST,
-    );
+  if (selectedDate < today) {
+    throw new AppError('Pickup date cannot be in the past.', StatusCodes.BAD_REQUEST);
   }
 
-  // -----------------------------
-  // Validate pickup time
-  // -----------------------------
+  const isDateOutsideWindow = selectedDate < startDate || selectedDate > endDate;
+
   const [hour, minute] = pickupTime.split(':').map(Number);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) {
+    throw new AppError('Please choose a valid pickup time.', StatusCodes.BAD_REQUEST);
+  }
   const selectedMinutes = hour * 60 + minute;
 
   const [startHour, startMinute] = schedule.dailyStartTime.split(':').map(Number);
@@ -70,22 +122,12 @@ const requestForPickupSchedule = async ({
   const startMinutes = startHour * 60 + startMinute;
   const endMinutes = endHour * 60 + endMinute;
 
-  let isValidTime = false;
+  const isTimeInsideWindow =
+    startMinutes <= endMinutes
+      ? selectedMinutes >= startMinutes && selectedMinutes <= endMinutes
+      : selectedMinutes >= startMinutes || selectedMinutes <= endMinutes;
 
-  if (startMinutes <= endMinutes) {
-    // Same-day schedule
-    isValidTime = selectedMinutes >= startMinutes && selectedMinutes <= endMinutes;
-  } else {
-    // Overnight schedule
-    isValidTime = selectedMinutes >= startMinutes || selectedMinutes <= endMinutes;
-  }
-
-  if (!isValidTime) {
-    throw new AppError(
-      'Selected pickup time is outside the allowed schedule.',
-      StatusCodes.BAD_REQUEST,
-    );
-  }
+  const isAlternativeDate = isDateOutsideWindow || !isTimeInsideWindow;
 
   // -----------------------------
   // Find the auction product (lot) this request is for
@@ -134,12 +176,21 @@ const requestForPickupSchedule = async ({
   // A rejected or cancelled request can be re-submitted with a new slot.
   const existingRequest = requestByLot.get(auctionProduct._id.toString());
   if (existingRequest) {
+    const resubmitFee = await buildAlternativeFee({
+      isAlternativeDate,
+      userId,
+      auctionId,
+      auctionProduct,
+    });
     existingRequest.pickupDate = pickupDate;
     existingRequest.pickupTime = pickupTime;
     existingRequest.status = 'requested';
+    existingRequest.set(resubmitFee);
     await existingRequest.save();
     return existingRequest;
   }
+
+  const fee = await buildAlternativeFee({ isAlternativeDate, userId, auctionId, auctionProduct });
 
   // Create pickup request
   return await PickupSchedule.create({
@@ -149,6 +200,7 @@ const requestForPickupSchedule = async ({
     pickupDate,
     pickupTime,
     status: 'requested',
+    ...fee,
   });
 };
 
@@ -236,12 +288,38 @@ const updatePickupScheduleStatus = async (id: string, status: string) => {
   return await populateAdminSchedule(PickupSchedule.findById(id));
 };
 
+const FEE_STATUSES = ['pending', 'paid', 'waived'] as const;
+
+const updatePickupFeeStatus = async (id: string, feeStatus: string) => {
+  if (!FEE_STATUSES.includes(feeStatus as (typeof FEE_STATUSES)[number])) {
+    throw new AppError(
+      `Invalid fee status. Allowed values: ${FEE_STATUSES.join(', ')}`,
+      StatusCodes.BAD_REQUEST,
+    );
+  }
+
+  const schedule = await PickupSchedule.findById(id);
+  if (!schedule) {
+    throw new AppError('Pickup schedule not found.', StatusCodes.NOT_FOUND);
+  }
+
+  if (!schedule.isAlternativeDate || !(schedule.feeAmount > 0)) {
+    throw new AppError('This pickup request has no fee.', StatusCodes.BAD_REQUEST);
+  }
+
+  schedule.feeStatus = feeStatus as (typeof FEE_STATUSES)[number];
+  await schedule.save();
+
+  return await populateAdminSchedule(PickupSchedule.findById(id));
+};
+
 const pickupScheduleService = {
   getAuctionPickupSchedule,
   requestForPickupSchedule,
   getAllPickupSchedules,
   getMyRequestForPickupProduct,
   updatePickupScheduleStatus,
+  updatePickupFeeStatus,
 };
 
 export default pickupScheduleService;

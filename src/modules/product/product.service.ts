@@ -46,6 +46,8 @@ import AuctionProduct from '../AuctionProduct/AuctionProduct.model';
 import Category from '../category/category.model';
 import { Cart } from '../cart/cart.model';
 import Order from '../order/order.model';
+import Bid from '../bid/bid.model';
+import { invalidateCachePattern } from '../../utils/redis.cache';
 import { IBulkProductRow, IBulkUploadResult, IProduct } from './product.interface';
 import Product from './product.model';
 
@@ -805,16 +807,17 @@ const deleteProduct = async (id: string, email: string) => {
     throw new AppError('Product not found', StatusCodes.NOT_FOUND);
   }
 
-  // Items that are live in an auction, awaiting payment, or already sold/ordered are
-  // tied to bids, invoices and pickups, so they must not be deleted from under them.
-  const blockingLot = await AuctionProduct.findOne({
+  // Lots that involve a winner or payment are tied to invoices and pickups, so they
+  // are kept. Everything else (upcoming, ended/unsold/cancelled, or live with no
+  // bids) can be removed so the admin stays in control of what is on the website.
+  const lockedLot = await AuctionProduct.findOne({
     productId: product._id,
-    status: { $in: ['active', 'payment_pending', 'payment_failed', 'sold'] },
+    status: { $in: ['payment_pending', 'payment_failed', 'sold'] },
   }).select('status');
 
-  if (blockingLot) {
+  if (lockedLot) {
     throw new AppError(
-      `This item cannot be deleted while its auction lot is "${blockingLot.status}". Cancel or close the auction first.`,
+      `This item cannot be deleted because its auction lot is "${lockedLot.status}" (a customer has won it).`,
       StatusCodes.BAD_REQUEST,
     );
   }
@@ -827,19 +830,27 @@ const deleteProduct = async (id: string, email: string) => {
     );
   }
 
-  // Clean up references that would otherwise point at a missing product:
-  // lots in upcoming auctions, and customers' carts/wishlists.
-  const upcomingLots = await AuctionProduct.find({
-    productId: product._id,
-    status: 'upcoming',
-  }).select('_id auctionId');
+  const lots = await AuctionProduct.find({ productId: product._id }).select('_id auctionId status');
 
-  if (upcomingLots.length) {
-    await AuctionProduct.deleteMany({ _id: { $in: upcomingLots.map((lot) => lot._id) } });
+  const liveLotIds = lots.filter((lot) => lot.status === 'active').map((lot) => lot._id);
+  if (liveLotIds.length) {
+    const hasBids = await Bid.exists({ auctionProductId: { $in: liveLotIds } });
+    if (hasBids) {
+      throw new AppError(
+        'This item is in a live auction and already has bids. Cancel or close that auction first.',
+        StatusCodes.BAD_REQUEST,
+      );
+    }
+  }
+
+  // Remove the item's lots and its references so nothing points at a missing product.
+  if (lots.length) {
+    await AuctionProduct.deleteMany({ _id: { $in: lots.map((lot) => lot._id) } });
     await Auction.updateMany(
-      { _id: { $in: upcomingLots.map((lot) => lot.auctionId) } },
+      { _id: { $in: lots.map((lot) => lot.auctionId) } },
       { $pull: { products: product._id } },
     );
+    void invalidateCachePattern('cache:auction:*');
   }
 
   await Cart.deleteMany({ productId: product._id });

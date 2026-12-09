@@ -6,6 +6,12 @@ interface SendEmailParams {
   to: string;
   subject: string;
   html: string;
+  attachments?: {
+    filename: string;
+    content: Buffer;
+    contentType?: string;
+    cid?: string;
+  }[];
 }
 
 interface SendEmailResponse {
@@ -17,6 +23,7 @@ const sendEmail = async ({
   to,
   subject,
   html,
+  attachments,
 }: SendEmailParams): Promise<SendEmailResponse> => {
   try {
     const formattedPass = config.email.emailPass ? config.email.emailPass.replace(/\s+/g, '') : '';
@@ -35,6 +42,7 @@ const sendEmail = async ({
       to,
       subject,
       html,
+      ...(attachments?.length ? { attachments } : {}),
     };
 
     await transporter.sendMail(mailOptions);

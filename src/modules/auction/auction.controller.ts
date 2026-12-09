@@ -110,6 +110,18 @@ const cancelAuction = catchAsync(async (req, res) => {
   });
 });
 
+const deleteAuction = catchAsync(async (req, res) => {
+  const { id } = req.params;
+  const result = await auctionService.deleteAuction(id as string);
+
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: 'Auction deleted successfully',
+    data: result,
+  });
+});
+
 const closeAuction = catchAsync(async (req, res) => {
   const { id } = req.params;
   const result = await auctionService.closeAuction(id as string);
@@ -147,6 +159,7 @@ const auctionController = {
   getAuctionsByDay,
   updateAuction,
   cancelAuction,
+  deleteAuction,
   closeAuction,
 };
 

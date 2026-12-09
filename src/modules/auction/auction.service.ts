@@ -9,6 +9,9 @@ import { generateAuctionId } from '../../utils/product.utils';
 import AuctionProduct from '../AuctionProduct/AuctionProduct.model';
 import auctionCronService from '../../cron/services/auction-cron.service';
 import { createNotification } from '../../socket/notification.service';
+import Bid from '../bid/bid.model';
+import Invoice from '../invoice/invoice.model';
+import PickupSchedule from '../pickupSchedule/pickupSchedule.model';
 
 import { getCache, setCache, getOrFetchWithCache, invalidateCachePattern } from '../../utils/redis.cache';
 
@@ -539,6 +542,47 @@ const cancelAuction = async (id: string) => {
   return auctionWithProductMetadata;
 };
 
+const deleteAuction = async (id: string) => {
+  const auction = await Auction.findById(id);
+  if (!auction) {
+    throw new AppError('Auction not found', StatusCodes.NOT_FOUND);
+  }
+
+  if (['active', 'payment_pending', 'payment_failed', 'sold'].includes(auction.status)) {
+    throw new AppError(
+      `An auction that is "${auction.status}" cannot be deleted. Cancel or close it first.`,
+      StatusCodes.BAD_REQUEST,
+    );
+  }
+
+  const [hasBids, hasInvoices, hasPickups, soldLot] = await Promise.all([
+    Bid.exists({ auctionId: auction._id }),
+    Invoice.exists({ auction: auction._id }),
+    PickupSchedule.exists({ auctionId: auction._id }),
+    AuctionProduct.exists({
+      auctionId: auction._id,
+      status: { $in: ['active', 'payment_pending', 'payment_failed', 'sold'] },
+    }),
+  ]);
+
+  if (hasBids || hasInvoices || hasPickups || soldLot) {
+    throw new AppError(
+      'This auction has bids, invoices or pickups, so it cannot be deleted. Cancel it instead to keep the records.',
+      StatusCodes.BAD_REQUEST,
+    );
+  }
+
+  await AuctionProduct.deleteMany({ auctionId: auction._id });
+  await Product.updateMany(
+    { _id: { $in: auction.products }, inventoryStatus: { $in: ['auction_active', 'auction_ended', 'unsold', 'available'] } },
+    { inventoryStatus: 'available' },
+  );
+  await Auction.findByIdAndDelete(auction._id);
+  void invalidateCachePattern('cache:auction:*');
+
+  return { _id: auction._id, auctionId: auction.auctionId };
+};
+
 const closeAuction = async (id: string) => {
   const auction = await Auction.findById(id);
   if (!auction) {
@@ -677,6 +721,7 @@ const auctionService = {
   getAuctionsByDay,
   updateAuction,
   cancelAuction,
+  deleteAuction,
   closeAuction,
 };
 

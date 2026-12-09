@@ -83,12 +83,27 @@ const updatePickupScheduleStatus = catchAsync(async (req, res) => {
   });
 });
 
+const updatePickupFeeStatus = catchAsync(async (req, res) => {
+  const { id } = req.params;
+  const { feeStatus } = req.body;
+
+  const result = await pickupScheduleService.updatePickupFeeStatus(id as string, feeStatus as string);
+
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: 'Pickup fee updated successfully.',
+    data: result,
+  });
+});
+
 const pickupScheduleController = {
   getAuctionPickupSchedule,
   requestForPickupSchedule,
   getAllPickupSchedules,
   getMyRequestForPickupProduct,
   updatePickupScheduleStatus,
+  updatePickupFeeStatus,
 };
 
 export default pickupScheduleController;

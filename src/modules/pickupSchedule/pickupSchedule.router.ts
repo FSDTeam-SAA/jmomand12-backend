@@ -24,5 +24,7 @@ router.patch(
   pickupScheduleController.updatePickupScheduleStatus,
 );
 
+router.patch('/:id/fee', auth(USER_ROLE.ADMIN), pickupScheduleController.updatePickupFeeStatus);
+
 const pickupScheduleRouter = router;
 export default pickupScheduleRouter;

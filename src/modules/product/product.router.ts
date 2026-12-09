@@ -13,7 +13,7 @@ router.post(
   upload.fields([
     {
       name: 'images',
-      maxCount: 5,
+      maxCount: 10,
     },
     {
       name: 'categoryImage',
@@ -49,7 +49,7 @@ router.patch(
   '/:id',
   auth(USER_ROLE.ADMIN),
   cleanupUploadedFiles,
-  upload.array('images', 5),
+  upload.array('images', 10),
   productController.updateProduct,
 );
 router.delete('/:id', auth(USER_ROLE.ADMIN), productController.deleteProduct);

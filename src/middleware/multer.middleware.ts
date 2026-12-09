@@ -34,7 +34,7 @@ const HEIC_MIME = /^(image\/(heic|heif|heic-sequence|heif-sequence)|application\
 
 export const upload = multer({
   storage: storage,
-  limits: { fileSize: 10 * 1024 * 1024 },
+  limits: { fileSize: 15 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
 

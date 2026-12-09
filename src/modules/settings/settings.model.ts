@@ -45,6 +45,12 @@ const settingsSchema = new Schema<ISettings>(
       type: Boolean,
       default: false,
     },
+    latePickupFeePercent: {
+      type: Number,
+      default: 10,
+      min: 0,
+      max: 100,
+    },
   },
   {
     timestamps: true,

@@ -9,4 +9,6 @@ export interface ISettings {
   stateTaxLabel?: string;
   // true once an admin has explicitly saved a tax rate (so 0% is a real choice)
   stateTaxConfigured?: boolean;
+  // % of the paid item total charged when a customer picks a date outside the pickup window
+  latePickupFeePercent?: number;
 }

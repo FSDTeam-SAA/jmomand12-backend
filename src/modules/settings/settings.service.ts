@@ -26,6 +26,13 @@ const updateSettings = async (payload: Partial<ISettings>) => {
     updateData.stateTaxRate = stateTaxRate;
     updateData.stateTaxConfigured = true;
   }
+  if (payload.latePickupFeePercent !== undefined) {
+    const latePickupFeePercent = Number(payload.latePickupFeePercent);
+    if (!Number.isFinite(latePickupFeePercent) || latePickupFeePercent < 0 || latePickupFeePercent > 100) {
+      throw new AppError('Late pickup fee must be between 0 and 100', StatusCodes.BAD_REQUEST);
+    }
+    updateData.latePickupFeePercent = latePickupFeePercent;
+  }
   if (payload.stateTaxState !== undefined) updateData.stateTaxState = payload.stateTaxState;
   if (payload.stateTaxLabel !== undefined) updateData.stateTaxLabel = payload.stateTaxLabel;
 

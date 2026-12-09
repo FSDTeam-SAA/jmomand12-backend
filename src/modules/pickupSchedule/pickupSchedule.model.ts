@@ -30,6 +30,24 @@ const PickupScheduleSchema = new Schema(
       type: String,
       required: true,
     },
+    // Customer chose a date/time outside the auction's pickup window
+    isAlternativeDate: {
+      type: Boolean,
+      default: false,
+    },
+    feePercent: {
+      type: Number,
+      default: 0,
+    },
+    feeAmount: {
+      type: Number,
+      default: 0,
+    },
+    feeStatus: {
+      type: String,
+      enum: ['none', 'pending', 'paid', 'waived'],
+      default: 'none',
+    },
   },
   { timestamps: true, versionKey: false },
 );
