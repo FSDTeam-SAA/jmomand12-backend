@@ -17,6 +17,8 @@ router.get(
   pickupScheduleController.getMyRequestForPickupProduct,
 );
 
+router.get('/fee-preview', auth(USER_ROLE.USER), pickupScheduleController.getPickupFeePreview);
+
 router.get('/:auctionId', pickupScheduleController.getAuctionPickupSchedule);
 router.patch(
   '/:id/status',

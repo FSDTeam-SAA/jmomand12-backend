@@ -95,8 +95,13 @@ const productSchema = new Schema<IProduct>(
         'completed',
         'unsold',
         'unavailable',
+        // sold in person at the warehouse (kept visible for a few days, then hidden)
+        'sold',
       ],
       default: 'available',
+    },
+    soldAt: {
+      type: Date,
     },
 
     images: {

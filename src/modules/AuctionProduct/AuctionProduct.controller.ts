@@ -2,6 +2,23 @@ import catchAsync from '../../utils/catchAsync';
 import sendResponse from '../../utils/sendResponse';
 import auctionProductService from './AuctionProduct.service';
 
+const withdrawAuctionProduct = catchAsync(async (req, res) => {
+  const { id } = req.params;
+  const { reason } = req.body;
+  const result = await auctionProductService.withdrawAuctionProduct(
+    id as string,
+    reason as string,
+    req.user.email,
+  );
+
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: 'Item withdrawn from the auction. Bidders have been notified.',
+    data: result,
+  });
+});
+
 const getProductsByAuctionId = catchAsync(async (req, res) => {
   const { auctionId } = req.params;
   const result = await auctionProductService.getProductsByAuctionId(auctionId as string);
@@ -38,6 +55,7 @@ const getAllActiveAuction = catchAsync(async (req, res) => {
 });
 
 const auctionProductController = {
+  withdrawAuctionProduct,
   getProductsByAuctionId,
   getSingleAuctionProduct,
   getAllActiveAuction,

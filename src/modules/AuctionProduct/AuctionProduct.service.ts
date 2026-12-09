@@ -3,12 +3,18 @@ import { StatusCodes } from 'http-status-codes';
 import AuctionProduct from './AuctionProduct.model';
 import Bid from '../bid/bid.model';
 import AppError from '../../errors/AppError';
+import Auction from '../auction/auction.model';
+import Product from '../product/product.model';
+import { User } from '../user/user.model';
+import { invalidateCachePattern } from '../../utils/redis.cache';
+import { notifyBiddersOfCancellation } from '../auction/auction-cancellation.service';
 
 const toPublicAuctionProduct = (auctionProduct: any) => {
   const item = auctionProduct.toObject();
-  const { paymentStatus, pickupStatus, ...publicItem } = item;
+  const { paymentStatus, pickupStatus, cancelledBy, ...publicItem } = item;
   void paymentStatus;
   void pickupStatus;
+  void cancelledBy;
   return {
     ...publicItem,
     highestBid: {
@@ -147,7 +153,54 @@ const getAllActiveAuction = async () => {
   });
 };
 
+// Admin withdraws one item from an auction. Bids are kept; bidders are told why.
+const withdrawAuctionProduct = async (id: string, reason: string, adminEmail: string) => {
+  const trimmedReason = (reason || '').trim();
+  if (trimmedReason.length < 5) {
+    throw new AppError('Please enter a reason (at least 5 characters).', StatusCodes.BAD_REQUEST);
+  }
+
+  const lot = await AuctionProduct.findById(id).populate('productId', 'title');
+  if (!lot) {
+    throw new AppError('Auction item not found', StatusCodes.NOT_FOUND);
+  }
+
+  if (!['upcoming', 'active'].includes(lot.status)) {
+    throw new AppError(
+      `Only upcoming or live items can be withdrawn (this one is "${lot.status}").`,
+      StatusCodes.BAD_REQUEST,
+    );
+  }
+
+  const admin = await User.findOne({ email: adminEmail }).select('_id');
+  const product: any = lot.productId;
+  const productId = product?._id ?? lot.productId;
+
+  lot.status = 'cancelled';
+  lot.cancelReason = trimmedReason;
+  lot.cancelledAt = new Date();
+  if (admin) lot.cancelledBy = admin._id as Types.ObjectId;
+  await lot.save();
+
+  // The item goes back to inventory and leaves the auction's product list so the
+  // auction start job does not mark it as live again. The lot and its bids remain.
+  await Promise.all([
+    Product.findByIdAndUpdate(productId, { inventoryStatus: 'available' }),
+    Auction.updateOne({ _id: lot.auctionId }, { $pull: { products: productId } }),
+  ]);
+  void invalidateCachePattern('cache:auction:*');
+
+  const notified = await notifyBiddersOfCancellation({
+    auctionProductId: lot._id as Types.ObjectId,
+    productTitle: product?.title || 'an item',
+    reason: trimmedReason,
+  });
+
+  return { _id: lot._id, status: lot.status, cancelReason: lot.cancelReason, biddersNotified: notified };
+};
+
 const auctionProductService = {
+  withdrawAuctionProduct,
   getProductsByAuctionId,
   getSingleAuctionProduct,
   getAllActiveAuction,

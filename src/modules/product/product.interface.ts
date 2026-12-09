@@ -34,7 +34,9 @@ export interface IProduct {
     | 'picked_up'
     | 'completed'
     | 'unsold'
-    | 'unavailable';
+    | 'unavailable'
+    | 'sold';
+  soldAt?: Date;
   images: {
     public_id: string;
     url: string;

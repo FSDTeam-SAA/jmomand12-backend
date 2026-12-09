@@ -52,6 +52,7 @@ router.patch(
   upload.array('images', 10),
   productController.updateProduct,
 );
+router.patch('/:id/mark-sold', auth(USER_ROLE.ADMIN), productController.markProductSold);
 router.delete('/:id', auth(USER_ROLE.ADMIN), productController.deleteProduct);
 
 const productRouter = router;

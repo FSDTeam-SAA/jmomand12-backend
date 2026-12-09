@@ -5,7 +5,6 @@ import PickupSchedule from './pickupSchedule.model';
 import AuctionProduct from '../AuctionProduct/AuctionProduct.model';
 import { User } from '../user/user.model';
 import Settings from '../settings/settings.model';
-import Invoice from '../invoice/invoice.model';
 
 const getAuctionPickupSchedule = async (auctionId: string) => {
   const auction = await Auction.findById(auctionId);
@@ -15,46 +14,117 @@ const getAuctionPickupSchedule = async (auctionId: string) => {
   return auction.pickupSchedule;
 };
 
-// Fee for choosing a date outside the pickup window: a % of what the customer paid for
-// this item (the invoice total), using the admin-configured percentage.
-const buildAlternativeFee = async ({
-  isAlternativeDate,
-  userId,
-  auctionId,
+type FeeStatus = 'none' | 'proposed' | 'due' | 'collected' | 'waived';
+
+const NO_FEE = {
+  isAlternativeDate: false,
+  feePercent: 0,
+  feeAmount: 0,
+  feeStatus: 'none' as FeeStatus,
+};
+
+// Warehouse hold fee: charged once per order when the customer needs a pickup date
+// after the original window closes. The base is the winning bid only (no buyer premium,
+// tax or card fees). Once a fee has been approved for an order, later reschedules carry
+// the same fee forward instead of adding a new one.
+const resolveHoldFee = async ({
   auctionProduct,
+  isAfterWindow,
 }: {
-  isAlternativeDate: boolean;
-  userId: string;
-  auctionId: string;
   auctionProduct: any;
+  isAfterWindow: boolean;
 }) => {
-  if (!isAlternativeDate) {
-    return { isAlternativeDate: false, feePercent: 0, feeAmount: 0, feeStatus: 'none' as const };
+  const earlier = await PickupSchedule.findOne({
+    auctionProductId: auctionProduct._id,
+    isAlternativeDate: true,
+    feeAmount: { $gt: 0 },
+  })
+    .sort({ createdAt: 1 })
+    .select('feePercent feeAmount feeStatus');
+
+  if (earlier && ['due', 'collected', 'waived'].includes(earlier.feeStatus)) {
+    return {
+      isAlternativeDate: true,
+      feePercent: earlier.feePercent,
+      feeAmount: earlier.feeAmount,
+      feeStatus: earlier.feeStatus as FeeStatus,
+    };
   }
 
-  const [settings, invoice] = await Promise.all([
-    Settings.findOne({ key: 'platform' }).select('latePickupFeePercent').lean(),
-    Invoice.findOne({
-      auction: auctionId,
-      product: auctionProduct.productId,
-      customer: userId,
-      status: 'paid',
-    })
-      .select('totalAmount')
-      .lean(),
-  ]);
+  if (!isAfterWindow) return NO_FEE;
 
+  const settings = await Settings.findOne({ key: 'platform' })
+    .select('latePickupFeePercent')
+    .lean();
   const feePercent = settings?.latePickupFeePercent ?? 10;
-  const baseAmount =
-    invoice?.totalAmount ?? auctionProduct.soldPrice ?? auctionProduct.highestBid?.amount ?? 0;
+  const baseAmount = auctionProduct.highestBid?.amount ?? auctionProduct.soldPrice ?? 0;
   const feeAmount = Math.round(baseAmount * feePercent) / 100;
 
   return {
     isAlternativeDate: true,
     feePercent,
     feeAmount,
-    feeStatus: feeAmount > 0 ? ('pending' as const) : ('none' as const),
+    feeStatus: (feeAmount > 0 ? 'proposed' : 'none') as FeeStatus,
   };
+};
+
+const isResubmittable = (status?: string) => status === 'rejected' || status === 'cancelled';
+
+// A winner can win several lots in one auction. When the client says which product the
+// request is for, use that lot; otherwise pick the first paid lot that does not have an
+// active request yet (or whose request was rejected/cancelled and can be re-submitted).
+const findLotForPickupRequest = async ({
+  userId,
+  auctionId,
+  productId,
+}: {
+  userId: string;
+  auctionId: string;
+  productId?: string;
+}) => {
+  const wonLots = await AuctionProduct.find({
+    auctionId,
+    'highestBid.bidder': userId,
+    ...(productId ? { productId } : {}),
+  });
+
+  if (!wonLots.length) {
+    throw new AppError('You are not the winner of this auction.', StatusCodes.NOT_FOUND);
+  }
+
+  const paidLots = wonLots.filter((lot) => lot.paymentStatus === 'paid');
+  if (!paidLots.length) {
+    throw new AppError(
+      'Please complete payment before requesting pickup.',
+      StatusCodes.BAD_REQUEST,
+    );
+  }
+
+  const existingRequests = await PickupSchedule.find({
+    userId,
+    auctionId,
+    auctionProductId: { $in: paidLots.map((lot) => lot._id) },
+  });
+  const requestByLot = new Map(
+    existingRequests.map((request) => [request.auctionProductId.toString(), request]),
+  );
+
+  const auctionProduct =
+    paidLots.find((lot) => !requestByLot.has(lot._id.toString())) ??
+    paidLots.find((lot) => isResubmittable(requestByLot.get(lot._id.toString())?.status));
+
+  if (!auctionProduct) {
+    throw new AppError('Pickup request already exists.', StatusCodes.CONFLICT);
+  }
+
+  return { auctionProduct, existingRequest: requestByLot.get(auctionProduct._id.toString()) };
+};
+
+// Dates are compared by calendar day only.
+const startOfDay = (value: string | Date) => {
+  const date = new Date(value);
+  date.setHours(0, 0, 0, 0);
+  return date;
 };
 
 const requestForPickupSchedule = async ({
@@ -86,29 +156,18 @@ const requestForPickupSchedule = async ({
   // -----------------------------
   // Validate pickup date / time
   // -----------------------------
-  // Dates and times inside the auction's pickup window are free. A customer may also
-  // ask for a different future date; that request is flagged as an alternative date and
-  // carries the warehouse fee (which the admin can waive).
-  const selectedDate = new Date(pickupDate);
-  const startDate = new Date(schedule.startDate);
-  const endDate = new Date(schedule.endDate);
-  const today = new Date();
+  const selectedDate = startOfDay(pickupDate);
 
   if (Number.isNaN(selectedDate.getTime())) {
     throw new AppError('Please choose a valid pickup date.', StatusCodes.BAD_REQUEST);
   }
 
-  // Compare only date portion
-  selectedDate.setHours(0, 0, 0, 0);
-  startDate.setHours(0, 0, 0, 0);
-  endDate.setHours(0, 0, 0, 0);
-  today.setHours(0, 0, 0, 0);
-
-  if (selectedDate < today) {
+  if (selectedDate < startOfDay(new Date())) {
     throw new AppError('Pickup date cannot be in the past.', StatusCodes.BAD_REQUEST);
   }
 
-  const isDateOutsideWindow = selectedDate < startDate || selectedDate > endDate;
+  // A date after the original window closes is allowed but carries the hold fee.
+  const isAfterWindow = selectedDate > startOfDay(schedule.endDate);
 
   const [hour, minute] = pickupTime.split(':').map(Number);
   if (!Number.isFinite(hour) || !Number.isFinite(minute)) {
@@ -122,75 +181,35 @@ const requestForPickupSchedule = async ({
   const startMinutes = startHour * 60 + startMinute;
   const endMinutes = endHour * 60 + endMinute;
 
-  const isTimeInsideWindow =
+  const isValidTime =
     startMinutes <= endMinutes
       ? selectedMinutes >= startMinutes && selectedMinutes <= endMinutes
       : selectedMinutes >= startMinutes || selectedMinutes <= endMinutes;
 
-  const isAlternativeDate = isDateOutsideWindow || !isTimeInsideWindow;
-
-  // -----------------------------
-  // Find the auction product (lot) this request is for
-  // -----------------------------
-  // A winner can win several lots in one auction. When the client says which product
-  // the request is for, use that lot; otherwise pick the first paid lot that does not
-  // have an active request yet.
-  const wonLots = await AuctionProduct.find({
-    auctionId,
-    'highestBid.bidder': userId,
-    ...(productId ? { productId } : {}),
-  });
-
-  if (!wonLots.length) {
-    throw new AppError('You are not the winner of this auction.', StatusCodes.NOT_FOUND);
-  }
-
-  // Optional: Payment check
-  const paidLots = wonLots.filter((lot) => lot.paymentStatus === 'paid');
-  if (!paidLots.length) {
+  if (!isValidTime) {
     throw new AppError(
-      'Please complete payment before requesting pickup.',
+      'Selected pickup time is outside the daily pickup hours.',
       StatusCodes.BAD_REQUEST,
     );
   }
 
-  const existingRequests = await PickupSchedule.find({
+  const { auctionProduct, existingRequest } = await findLotForPickupRequest({
     userId,
     auctionId,
-    auctionProductId: { $in: paidLots.map((lot) => lot._id) },
+    productId,
   });
-  const requestByLot = new Map(
-    existingRequests.map((request) => [request.auctionProductId.toString(), request]),
-  );
 
-  const isResubmittable = (status?: string) => status === 'rejected' || status === 'cancelled';
-
-  const auctionProduct =
-    paidLots.find((lot) => !requestByLot.has(lot._id.toString())) ??
-    paidLots.find((lot) => isResubmittable(requestByLot.get(lot._id.toString())?.status));
-
-  if (!auctionProduct) {
-    throw new AppError('Pickup request already exists.', StatusCodes.CONFLICT);
-  }
+  const fee = await resolveHoldFee({ auctionProduct, isAfterWindow });
 
   // A rejected or cancelled request can be re-submitted with a new slot.
-  const existingRequest = requestByLot.get(auctionProduct._id.toString());
   if (existingRequest) {
-    const resubmitFee = await buildAlternativeFee({
-      isAlternativeDate,
-      userId,
-      auctionId,
-      auctionProduct,
-    });
     existingRequest.pickupDate = pickupDate;
     existingRequest.pickupTime = pickupTime;
     existingRequest.status = 'requested';
-    existingRequest.set(resubmitFee);
+    existingRequest.set(fee);
     await existingRequest.save();
     return existingRequest;
   }
-
-  const fee = await buildAlternativeFee({ isAlternativeDate, userId, auctionId, auctionProduct });
 
   // Create pickup request
   return await PickupSchedule.create({
@@ -202,6 +221,40 @@ const requestForPickupSchedule = async ({
     status: 'requested',
     ...fee,
   });
+};
+
+// Shown to the customer before they confirm an alternate date.
+const getPickupFeePreview = async ({
+  userId,
+  auctionId,
+  productId,
+  pickupDate,
+}: {
+  userId: string;
+  auctionId: string;
+  productId?: string;
+  pickupDate: string;
+}) => {
+  const auction = await Auction.findById(auctionId);
+  if (!auction?.pickupSchedule) {
+    throw new AppError('Pickup schedule is not available.', StatusCodes.BAD_REQUEST);
+  }
+
+  const selectedDate = startOfDay(pickupDate);
+  if (Number.isNaN(selectedDate.getTime())) {
+    throw new AppError('Please choose a valid pickup date.', StatusCodes.BAD_REQUEST);
+  }
+
+  const isAfterWindow = selectedDate > startOfDay(auction.pickupSchedule.endDate);
+  const { auctionProduct } = await findLotForPickupRequest({ userId, auctionId, productId });
+  const fee = await resolveHoldFee({ auctionProduct, isAfterWindow });
+
+  return {
+    applies: fee.feeAmount > 0,
+    feePercent: fee.feePercent,
+    feeAmount: fee.feeAmount,
+    carriedForward: fee.feeStatus === 'due' || fee.feeStatus === 'collected' || fee.feeStatus === 'waived',
+  };
 };
 
 const populateAdminSchedule = (query: any) =>
@@ -276,6 +329,11 @@ const updatePickupScheduleStatus = async (id: string, status: string) => {
   }
 
   schedule.status = status as (typeof ALLOWED_STATUSES)[number];
+
+  // The hold fee becomes payable once the first alternate date is approved.
+  if (status === 'approved' && schedule.feeStatus === 'proposed') {
+    schedule.feeStatus = 'due';
+  }
   await schedule.save();
 
   await AuctionProduct.updateOne(
@@ -288,8 +346,10 @@ const updatePickupScheduleStatus = async (id: string, status: string) => {
   return await populateAdminSchedule(PickupSchedule.findById(id));
 };
 
-const FEE_STATUSES = ['pending', 'paid', 'waived'] as const;
+const FEE_STATUSES = ['due', 'collected', 'waived'] as const;
 
+// Staff mark the hold fee as collected at pickup, or waive it. The fee is once per order,
+// so the new status is applied to every request of the same order.
 const updatePickupFeeStatus = async (id: string, feeStatus: string) => {
   if (!FEE_STATUSES.includes(feeStatus as (typeof FEE_STATUSES)[number])) {
     throw new AppError(
@@ -307,8 +367,14 @@ const updatePickupFeeStatus = async (id: string, feeStatus: string) => {
     throw new AppError('This pickup request has no fee.', StatusCodes.BAD_REQUEST);
   }
 
-  schedule.feeStatus = feeStatus as (typeof FEE_STATUSES)[number];
-  await schedule.save();
+  await PickupSchedule.updateMany(
+    {
+      auctionProductId: schedule.auctionProductId,
+      isAlternativeDate: true,
+      feeAmount: { $gt: 0 },
+    },
+    { feeStatus },
+  );
 
   return await populateAdminSchedule(PickupSchedule.findById(id));
 };
@@ -320,6 +386,7 @@ const pickupScheduleService = {
   getMyRequestForPickupProduct,
   updatePickupScheduleStatus,
   updatePickupFeeStatus,
+  getPickupFeePreview,
 };
 
 export default pickupScheduleService;

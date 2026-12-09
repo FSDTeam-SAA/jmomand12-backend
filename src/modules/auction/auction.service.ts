@@ -10,6 +10,8 @@ import AuctionProduct from '../AuctionProduct/AuctionProduct.model';
 import auctionCronService from '../../cron/services/auction-cron.service';
 import { createNotification } from '../../socket/notification.service';
 import Bid from '../bid/bid.model';
+import Settings from '../settings/settings.model';
+import { notifyBiddersOfCancellation } from './auction-cancellation.service';
 import Invoice from '../invoice/invoice.model';
 import PickupSchedule from '../pickupSchedule/pickupSchedule.model';
 
@@ -184,6 +186,13 @@ const createAuction = async (payload: any, email: string) => {
     throw new AppError('Buyer premium amount must be a non-negative number', StatusCodes.BAD_REQUEST);
   }
 
+  // Lock in the current buyer's premium so later rate changes only affect newly
+  // published auctions.
+  const platformSettings = await Settings.findOne({ key: 'platform' })
+    .select('buyerPremiumPercent')
+    .lean();
+  const buyerPremiumRate = platformSettings?.buyerPremiumPercent ?? 0;
+
   const auction = await Auction.create({
     auctionId: await generateAuctionId(),
     products: products.map((p) => p._id),
@@ -196,6 +205,7 @@ const createAuction = async (payload: any, email: string) => {
     pickupSchedule: payload.pickupSchedule,
     buyerPremiumEnabled,
     buyerPremiumAmount: buyerPremiumEnabled ? buyerPremiumAmount : 0,
+    buyerPremiumRate,
   });
 
   await AuctionProduct.insertMany(
@@ -521,7 +531,12 @@ const updateAuction = async (id: string, data: Partial<IAuction>) => {
   return auctionWithProductMetadata;
 };
 
-const cancelAuction = async (id: string) => {
+const cancelAuction = async (id: string, reason?: string) => {
+  const trimmedReason = (reason || '').trim();
+  if (trimmedReason.length < 5) {
+    throw new AppError('Please enter a reason (at least 5 characters).', StatusCodes.BAD_REQUEST);
+  }
+
   const auction = await Auction.findById(id);
   if (!auction) {
     throw new AppError('Auction not found', StatusCodes.NOT_FOUND);
@@ -531,11 +546,35 @@ const cancelAuction = async (id: string) => {
     throw new AppError('Auction cannot be cancelled after payment processing starts', StatusCodes.BAD_REQUEST);
   }
 
+  // Lots that can still have bidders: they are told why the auction was cancelled.
+  const lotsToNotify = await AuctionProduct.find({
+    auctionId: auction._id,
+    status: { $in: ['upcoming', 'active'] },
+  }).populate('productId', 'title');
+
   auction.status = 'cancelled';
+  auction.cancelReason = trimmedReason;
+  auction.cancelledAt = new Date();
   await auction.save();
 
-  await AuctionProduct.updateMany({ auctionId: auction._id }, { status: 'cancelled' });
+  // Lots that are already sold or awaiting payment keep their status.
+  await AuctionProduct.updateMany(
+    { auctionId: auction._id, status: { $nin: ['sold', 'payment_pending', 'payment_failed'] } },
+    { status: 'cancelled', cancelReason: trimmedReason, cancelledAt: new Date() },
+  );
   await Product.updateMany({ _id: { $in: auction.products } }, { inventoryStatus: 'available' });
+  void invalidateCachePattern('cache:auction:*');
+
+  // Bids are not deleted, so the bid history is preserved.
+  await Promise.all(
+    lotsToNotify.map((lot) =>
+      notifyBiddersOfCancellation({
+        auctionProductId: lot._id as Types.ObjectId,
+        productTitle: (lot.productId as any)?.title || auction.title,
+        reason: trimmedReason,
+      }),
+    ),
+  );
 
   const populatedAuction = await auction.populate('products');
   const [auctionWithProductMetadata] = await addAuctionProductMetadata([populatedAuction]);

@@ -45,7 +45,7 @@ const PickupScheduleSchema = new Schema(
     },
     feeStatus: {
       type: String,
-      enum: ['none', 'pending', 'paid', 'waived'],
+      enum: ['none', 'proposed', 'due', 'collected', 'waived'],
       default: 'none',
     },
   },

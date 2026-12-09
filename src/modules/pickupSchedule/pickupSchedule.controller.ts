@@ -83,6 +83,35 @@ const updatePickupScheduleStatus = catchAsync(async (req, res) => {
   });
 });
 
+const getPickupFeePreview = catchAsync(async (req, res) => {
+  const { email } = req.user;
+  const user = await User.findOne({ email }).select('_id');
+
+  if (!user) {
+    throw new AppError('User not found', StatusCodes.NOT_FOUND);
+  }
+
+  const { auctionId, productId, pickupDate } = req.query;
+
+  if (typeof auctionId !== 'string' || typeof pickupDate !== 'string') {
+    throw new AppError('auctionId and pickupDate are required', StatusCodes.BAD_REQUEST);
+  }
+
+  const result = await pickupScheduleService.getPickupFeePreview({
+    userId: user._id.toString(),
+    auctionId,
+    productId: typeof productId === 'string' ? productId : undefined,
+    pickupDate,
+  });
+
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: 'Pickup fee preview retrieved successfully.',
+    data: result,
+  });
+});
+
 const updatePickupFeeStatus = catchAsync(async (req, res) => {
   const { id } = req.params;
   const { feeStatus } = req.body;
@@ -104,6 +133,7 @@ const pickupScheduleController = {
   getMyRequestForPickupProduct,
   updatePickupScheduleStatus,
   updatePickupFeeStatus,
+  getPickupFeePreview,
 };
 
 export default pickupScheduleController;

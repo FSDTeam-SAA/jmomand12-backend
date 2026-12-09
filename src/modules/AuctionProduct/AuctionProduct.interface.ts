@@ -32,4 +32,8 @@ export interface IAuctionProduct {
   closedAt?: Date;
   paymentRetryCount?: number;
   lastPaymentRetryAt?: Date;
+  // Set when an admin withdraws the item from the auction (bid history is kept)
+  cancelReason?: string;
+  cancelledAt?: Date;
+  cancelledBy?: Types.ObjectId;
 }

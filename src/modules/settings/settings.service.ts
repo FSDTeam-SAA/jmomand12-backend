@@ -33,6 +33,13 @@ const updateSettings = async (payload: Partial<ISettings>) => {
     }
     updateData.latePickupFeePercent = latePickupFeePercent;
   }
+  if (payload.buyerPremiumPercent !== undefined) {
+    const buyerPremiumPercent = Number(payload.buyerPremiumPercent);
+    if (!Number.isFinite(buyerPremiumPercent) || buyerPremiumPercent < 0 || buyerPremiumPercent > 100) {
+      throw new AppError('Buyer premium must be between 0 and 100', StatusCodes.BAD_REQUEST);
+    }
+    updateData.buyerPremiumPercent = buyerPremiumPercent;
+  }
   if (payload.stateTaxState !== undefined) updateData.stateTaxState = payload.stateTaxState;
   if (payload.stateTaxLabel !== undefined) updateData.stateTaxLabel = payload.stateTaxLabel;
 

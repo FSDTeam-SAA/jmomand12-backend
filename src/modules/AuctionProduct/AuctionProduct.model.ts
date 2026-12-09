@@ -90,6 +90,16 @@ const auctionProductSchema = new Schema<IAuctionProduct>(
       min: 0,
     },
 
+    cancelReason: {
+      type: String,
+      trim: true,
+    },
+    cancelledAt: Date,
+    cancelledBy: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+    },
+
     paymentStatus: {
       type: String,
       enum: ['pending', 'paid', 'failed'],

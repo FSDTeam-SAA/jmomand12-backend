@@ -30,6 +30,10 @@ export interface IAuction {
   pickupSchedule?: IPickUpSchedule;
   buyerPremiumEnabled: boolean;
   buyerPremiumAmount: number;
+  // Buyer's premium % locked in when the auction was published. Missing on older auctions.
+  buyerPremiumRate?: number;
+  cancelReason?: string;
+  cancelledAt?: Date;
   winner?: Types.ObjectId;
 }
 

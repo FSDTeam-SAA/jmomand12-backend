@@ -100,7 +100,7 @@ const updateAuction = catchAsync(async (req, res) => {
 
 const cancelAuction = catchAsync(async (req, res) => {
   const { id } = req.params;
-  const result = await auctionService.cancelAuction(id as string);
+  const result = await auctionService.cancelAuction(id as string, req.body?.reason as string);
 
   sendResponse(res, {
     statusCode: StatusCodes.OK,

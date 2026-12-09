@@ -101,6 +101,16 @@ const AuctionSchema = new Schema<IAuction>(
       default: 0,
       min: 0,
     },
+    buyerPremiumRate: {
+      type: Number,
+      min: 0,
+      max: 100,
+    },
+    cancelReason: {
+      type: String,
+      trim: true,
+    },
+    cancelledAt: Date,
 
     winner: {
       type: Schema.Types.ObjectId,

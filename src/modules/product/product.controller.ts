@@ -103,6 +103,20 @@ const deleteProduct = catchAsync(async (req, res) => {
   });
 });
 
+const markProductSold = catchAsync(async (req, res) => {
+  const { email } = req.user;
+  const { id } = req.params;
+
+  const result = await productService.markProductSold(id as string, email);
+
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: 'Item marked as sold',
+    data: result,
+  });
+});
+
 const getInventoryProducts = catchAsync(async (req, res) => {
   const result = await productService.getInventoryProducts(req.query);
 
@@ -161,6 +175,7 @@ const productController = {
   browseProducts,
   updateProduct,
   deleteProduct,
+  markProductSold,
   getAllCategory,
 };
 

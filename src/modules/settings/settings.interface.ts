@@ -11,4 +11,6 @@ export interface ISettings {
   stateTaxConfigured?: boolean;
   // % of the paid item total charged when a customer picks a date outside the pickup window
   latePickupFeePercent?: number;
+  // Buyer's premium % snapshotted onto newly published auctions (0 at launch)
+  buyerPremiumPercent?: number;
 }

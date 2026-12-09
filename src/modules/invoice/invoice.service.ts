@@ -121,7 +121,7 @@ const sendWinnerInvoiceEmail = async (params: {
 
                     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-top:1px solid #e2e8f0;">
                       ${row('Winning bid', money(charges.subtotal))}
-                      ${row(`Buyer premium (${charges.buyerPremiumRate ?? 15}%)`, money(charges.buyerPremiumAmount))}
+                      ${charges.buyerPremiumAmount > 0 ? row(`Buyer premium (${charges.buyerPremiumRate ?? 15}%)`, money(charges.buyerPremiumAmount)) : ''}
                       ${row(`${escapeHtml(charges.stateTaxLabel || 'Virginia Sales Tax')} (${charges.stateTaxRate ?? 5.5}%)`, money(charges.salesTaxAmount))}
                       ${row(`Credit card fee (${charges.creditCardFeeRate ?? 3.3}%)`, money(charges.creditCardFeeAmount ?? 0))}
                     </table>

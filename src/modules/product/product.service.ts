@@ -832,12 +832,13 @@ const deleteProduct = async (id: string, email: string) => {
 
   const lots = await AuctionProduct.find({ productId: product._id }).select('_id auctionId status');
 
-  const liveLotIds = lots.filter((lot) => lot.status === 'active').map((lot) => lot._id);
-  if (liveLotIds.length) {
-    const hasBids = await Bid.exists({ auctionProductId: { $in: liveLotIds } });
+  // Bid history is preserved: an item that has ever received bids cannot be deleted.
+  // If it is still in a live/upcoming auction, withdraw it there first.
+  if (lots.length) {
+    const hasBids = await Bid.exists({ auctionProductId: { $in: lots.map((lot) => lot._id) } });
     if (hasBids) {
       throw new AppError(
-        'This item is in a live auction and already has bids. Cancel or close that auction first.',
+        'This item has bids, so it cannot be deleted. Withdraw it from its auction instead (the bid history is kept).',
         StatusCodes.BAD_REQUEST,
       );
     }
@@ -860,6 +861,74 @@ const deleteProduct = async (id: string, email: string) => {
   }
 
   await Product.findByIdAndDelete(id);
+  return product;
+};
+
+// Items sold in person stay visible (marked Sold) for a few days, then drop off the sales list.
+const SOLD_VISIBLE_DAYS = 3;
+const soldVisibleCutoff = () => new Date(Date.now() - SOLD_VISIBLE_DAYS * 24 * 60 * 60 * 1000);
+
+// Staff mark an item as sold for cash at the warehouse. Only items with no bids and no
+// online orders can be marked this way, so order/payment/bid records stay untouched.
+const markProductSold = async (id: string, email: string) => {
+  const user = await User.isUserExistByEmail(email);
+  if (!user) {
+    throw new AppError('User not found', StatusCodes.FORBIDDEN);
+  }
+
+  const product = await Product.findById(id);
+  if (!product) {
+    throw new AppError('Product not found', StatusCodes.NOT_FOUND);
+  }
+
+  if (product.inventoryStatus === 'sold') {
+    throw new AppError('This item is already marked as sold.', StatusCodes.BAD_REQUEST);
+  }
+
+  const hasOrders = await Order.exists({ 'items.product': product._id });
+  if (hasOrders) {
+    throw new AppError(
+      'This item has online orders, so it cannot be marked as sold in the warehouse.',
+      StatusCodes.BAD_REQUEST,
+    );
+  }
+
+  const lots = await AuctionProduct.find({ productId: product._id }).select('_id auctionId status');
+
+  const lockedLot = lots.find((lot) =>
+    ['payment_pending', 'payment_failed', 'sold'].includes(lot.status),
+  );
+  if (lockedLot) {
+    throw new AppError(
+      `This item cannot be marked as sold because its auction lot is "${lockedLot.status}".`,
+      StatusCodes.BAD_REQUEST,
+    );
+  }
+
+  if (lots.length) {
+    const hasBids = await Bid.exists({ auctionProductId: { $in: lots.map((lot) => lot._id) } });
+    if (hasBids) {
+      throw new AppError(
+        'This item has bids. Withdraw it from its auction instead of marking it sold.',
+        StatusCodes.BAD_REQUEST,
+      );
+    }
+
+    await AuctionProduct.deleteMany({ _id: { $in: lots.map((lot) => lot._id) } });
+    await Auction.updateMany(
+      { _id: { $in: lots.map((lot) => lot.auctionId) } },
+      { $pull: { products: product._id } },
+    );
+    void invalidateCachePattern('cache:auction:*');
+  }
+
+  await Cart.deleteMany({ productId: product._id });
+
+  product.inventoryStatus = 'sold';
+  product.soldAt = new Date();
+  product.quantity = 0;
+  await product.save();
+
   return product;
 };
 
@@ -1061,6 +1130,7 @@ const browseProducts = async (query: Record<string, unknown>) => {
       {
         $or: [
           { type: 'for_sale', inventoryStatus: 'available' },
+          { type: 'for_sale', inventoryStatus: 'sold', soldAt: { $gte: soldVisibleCutoff() } },
           { type: 'for_auction', _id: { $in: publishedAuctionProductIds } },
         ],
       },
@@ -1123,11 +1193,20 @@ const browseProducts = async (query: Record<string, unknown>) => {
       filter.$or = [
         ...(filter.$or || []),
         { type: 'for_sale', inventoryStatus: 'available' },
+          { type: 'for_sale', inventoryStatus: 'sold', soldAt: { $gte: soldVisibleCutoff() } },
         { _id: { $in: auctionProductIds } },
       ];
     } else if (buyNowSelected) {
       filter.type = 'for_sale';
-      filter.inventoryStatus = 'available';
+      filter.$and = [
+        ...(filter.$and || []),
+        {
+          $or: [
+            { inventoryStatus: 'available' },
+            { inventoryStatus: 'sold', soldAt: { $gte: soldVisibleCutoff() } },
+          ],
+        },
+      ];
     } else if (auctionProductIds.length > 0) {
       filter._id = { $in: auctionProductIds };
     }
@@ -1267,6 +1346,7 @@ const productService = {
   browseProducts,
   updateProduct,
   deleteProduct,
+  markProductSold,
   getAllCategory,
 };
 

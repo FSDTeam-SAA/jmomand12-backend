@@ -82,7 +82,7 @@ const activateDueAuctions = async (): Promise<IAuctionActivationResult> => {
   );
 
   const auctionProductUpdate = await AuctionProduct.updateMany(
-    { auctionId: { $in: auctionIds } },
+    { auctionId: { $in: auctionIds }, status: { $ne: 'cancelled' } },
     { status: 'active' },
   );
 
@@ -181,7 +181,11 @@ const processAuction = async (auction: {
 
   logger.info({ auctionId }, 'Processing auction close event');
 
-  const auctionProducts = await AuctionProduct.find({ auctionId: auction._id });
+  // Withdrawn (cancelled) lots are skipped: nobody should be charged for them.
+  const auctionProducts = await AuctionProduct.find({
+    auctionId: auction._id,
+    status: { $ne: 'cancelled' },
+  });
 
   await Auction.findByIdAndUpdate(auction._id, { status: 'ended' });
   emitAuctionStatusUpdate(auctionId, {
@@ -401,7 +405,7 @@ const processPayment = async (
 
   const [auction, settings] = await Promise.all([
     Auction.findById(auctionProduct.auctionId).select(
-      'title buyerPremiumEnabled buyerPremiumAmount',
+      'title buyerPremiumEnabled buyerPremiumAmount buyerPremiumRate',
     ),
     Settings.findOneAndUpdate(
       { key: 'platform' },
@@ -412,6 +416,9 @@ const processPayment = async (
 
   const charges = calculateAuctionInvoiceCharges({
     winningBid: auctionProduct.highestBid.amount,
+    // Newly published auctions carry their own locked-in rate (can be 0%). Older auctions
+    // have no rate and keep the original behaviour.
+    buyerPremiumRate: auction?.buyerPremiumRate,
     buyerPremiumAmount: auction?.buyerPremiumAmount,
     settings,
   });
