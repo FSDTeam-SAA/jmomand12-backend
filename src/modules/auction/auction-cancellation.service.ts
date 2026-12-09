@@ -34,7 +34,7 @@ export const notifyBiddersOfCancellation = async (params: {
     users.map(async (user) => {
       try {
         await createNotification({
-          to: user._id as Types.ObjectId,
+          to: new Types.ObjectId(String(user._id)),
           id: params.auctionProductId,
           type: 'auction_cancelled',
           message: `"${params.productTitle}" was withdrawn from the auction. Reason: ${params.reason}`,

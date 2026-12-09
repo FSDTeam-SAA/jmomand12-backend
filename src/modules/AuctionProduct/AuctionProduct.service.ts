@@ -179,7 +179,7 @@ const withdrawAuctionProduct = async (id: string, reason: string, adminEmail: st
   lot.status = 'cancelled';
   lot.cancelReason = trimmedReason;
   lot.cancelledAt = new Date();
-  if (admin) lot.cancelledBy = admin._id as Types.ObjectId;
+  if (admin) lot.cancelledBy = new Types.ObjectId(String(admin._id));
   await lot.save();
 
   // The item goes back to inventory and leaves the auction's product list so the
