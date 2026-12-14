@@ -68,4 +68,7 @@ scripts/fix-invoice-ids.ts
 test-*.ts
 test-*.js
 gstack_skill_cheatsheet.md
+
+# env files (secrets) - restored after malware removed the rule
+!.env.example
 config.bat
