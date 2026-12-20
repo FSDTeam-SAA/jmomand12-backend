@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import orderController from './order.controller';
+import paymentController from '../payment/payment.controller';
 import auth from '../../middleware/auth';
 import { USER_ROLE } from '../user/user.constant';
 
@@ -20,9 +21,14 @@ router.get('/webhook', (_req, res) => {
     message: 'Order webhook endpoint is active. Send HTTP POST requests with Stripe signature.',
   });
 });
-router.post(
-  '/webhook',
-  orderController.handleStripeWebhook
+// Same handler as /payment/webhook, so whichever URL is configured in Stripe behaves identically.
+router.post('/webhook', paymentController.handleStripeWebhook);
+
+// Confirms a Checkout Session directly with Stripe (used by the success page).
+router.get(
+  '/verify-session',
+  auth(USER_ROLE.USER),
+  orderController.verifySession
 );
 
 // Retrieve the logged-in customer's own order history

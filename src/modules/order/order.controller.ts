@@ -1,4 +1,3 @@
-import { Request, Response } from 'express';
 import { StatusCodes } from 'http-status-codes';
 import catchAsync from '../../utils/catchAsync';
 import sendResponse from '../../utils/sendResponse';
@@ -15,27 +14,26 @@ const checkout = catchAsync(async (req, res) => {
   });
 });
 
-const handleStripeWebhook = async (req: Request, res: Response) => {
-  const signature = req.headers['stripe-signature'] as string;
-  const rawBody = (req as any).rawBody;
-
-  if (!signature || !rawBody) {
-    return res.status(StatusCodes.BAD_REQUEST).json({
+const verifySession = catchAsync(async (req, res) => {
+  const sessionId = String(req.query.session_id || '');
+  if (!sessionId) {
+    return sendResponse(res, {
+      statusCode: StatusCodes.BAD_REQUEST,
       success: false,
-      message: 'Missing webhook signature or raw body payload.',
+      message: 'session_id is required',
+      data: null,
     });
   }
 
-  try {
-    const result = await orderService.handleWebhook(rawBody, signature);
-    return res.status(StatusCodes.OK).json(result);
-  } catch (error: any) {
-    return res.status(StatusCodes.BAD_REQUEST).json({
-      success: false,
-      message: error.message || 'Error processing Stripe webhook.',
-    });
-  }
-};
+  const result = await orderService.verifySession(req.user.email, sessionId);
+
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: 'Checkout session verified',
+    data: result,
+  });
+});
 
 const getMyOrders = catchAsync(async (req, res) => {
   const result = await orderService.getMyOrders(req.user.email);
@@ -61,7 +59,7 @@ const getAllOrders = catchAsync(async (req, res) => {
 
 const orderController = {
   checkout,
-  handleStripeWebhook,
+  verifySession,
   getMyOrders,
   getAllOrders,
 };

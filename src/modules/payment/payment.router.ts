@@ -13,9 +13,11 @@ const webhookHealthCheck = (_req: any, res: any) => {
 };
 
 // Webhook endpoints - must be first and without authentication
-router.get('/weebhook', webhookHealthCheck);
+// '/webhook' is the canonical path. '/weebhook' (typo) is kept so existing Stripe
+// endpoint configuration keeps working.
+router.get(['/webhook', '/weebhook'], webhookHealthCheck);
 
-router.post('/weebhook', paymentController.handleStripeWebhook);
+router.post(['/webhook', '/weebhook'], paymentController.handleStripeWebhook);
 
 
 router.get('/', auth(USER_ROLE.ADMIN), paymentController.getAllPayments);

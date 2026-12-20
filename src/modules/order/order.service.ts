@@ -20,7 +20,7 @@ const isProbablyPlaceholderKey = (key?: string) => {
   );
 };
 
-import { getStripe, constructWebhookEvent } from '../../utils/stripe.utils';
+import { getStripe } from '../../utils/stripe.utils';
 
 const requireStripe = (): Stripe => getStripe();
 
@@ -219,22 +219,37 @@ const processCheckoutSessionCompleted = async (session: Stripe.Checkout.Session)
 
   if (metadata && metadata.checkoutType === 'cart' && metadata.orderId) {
     const orderId = metadata.orderId;
-    const order = await Order.findById(orderId).populate('items.product');
 
-    if (!order) {
-      throw new AppError('Order not found from webhook metadata', StatusCodes.NOT_FOUND);
-    }
+    // Idempotency: atomically claim the order. The webhook and the success-page
+    // verification can both arrive for the same payment, and only the caller that
+    // flips the status from non-paid to paid may deduct stock and send the email.
+    const claimed = await Order.findOneAndUpdate(
+      { _id: orderId, status: { $ne: 'paid' } },
+      {
+        $set: {
+          status: 'paid',
+          paidAt: new Date(),
+          stripePaymentIntentId:
+            typeof session.payment_intent === 'string'
+              ? session.payment_intent
+              : session.payment_intent?.id,
+        },
+      },
+      { new: true },
+    );
 
-    // Idempotency: Skip if already processed
-    if (order.status === 'paid') {
+    if (!claimed) {
+      const existing = await Order.exists({ _id: orderId });
+      if (!existing) {
+        throw new AppError('Order not found from webhook metadata', StatusCodes.NOT_FOUND);
+      }
       return { success: true, alreadyProcessed: true };
     }
 
-    // Finalize the Order
-    order.status = 'paid';
-    order.paidAt = new Date();
-    order.stripePaymentIntentId = session.payment_intent as string;
-    await order.save();
+    const order = await Order.findById(orderId).populate('items.product');
+    if (!order) {
+      throw new AppError('Order not found from webhook metadata', StatusCodes.NOT_FOUND);
+    }
 
     // Process product stock deduction
     for (const item of order.items) {
@@ -277,20 +292,41 @@ const processCheckoutSessionCompleted = async (session: Stripe.Checkout.Session)
   return { success: true, ignored: true };
 };
 
-const handleWebhook = async (rawBody: Buffer, signature: string) => {
-  let event: Stripe.Event;
+// Confirms a Checkout Session directly with Stripe when the customer lands on the
+// success page, so the order is finalized even if the webhook is late or misconfigured.
+// processCheckoutSessionCompleted is idempotent, so the webhook can still arrive later.
+const verifySession = async (email: string, sessionId: string) => {
+  const user = await User.findOne({ email });
+  if (!user) {
+    throw new AppError('User not found', StatusCodes.NOT_FOUND);
+  }
 
+  // Only the customer who owns this checkout session can verify it.
+  const order = await Order.findOne({ stripeSessionId: sessionId, customer: user._id });
+  if (!order) {
+    throw new AppError('Order not found for this checkout session', StatusCodes.NOT_FOUND);
+  }
+
+  if (order.status === 'paid') {
+    return { status: order.status, orderNumber: order.orderNumber, alreadyProcessed: true };
+  }
+
+  let session: Stripe.Checkout.Session;
   try {
-    event = constructWebhookEvent(rawBody, signature);
+    session = await requireStripe().checkout.sessions.retrieve(sessionId);
   } catch (error: any) {
-    throw new AppError(`Webhook signature verification failed: ${error.message}`, StatusCodes.BAD_REQUEST);
+    throw new AppError(
+      error?.message || 'Could not verify the checkout session with Stripe.',
+      StatusCodes.BAD_GATEWAY,
+    );
   }
 
-  if (event.type === 'checkout.session.completed') {
-    return processCheckoutSessionCompleted(event.data.object as Stripe.Checkout.Session);
+  if (session.payment_status === 'paid') {
+    await processCheckoutSessionCompleted(session);
   }
 
-  return { success: true, ignored: true };
+  const latest = await Order.findById(order._id).select('status orderNumber');
+  return { status: latest?.status ?? order.status, orderNumber: order.orderNumber };
 };
 
 const getMyOrders = async (email: string) => {
@@ -313,7 +349,7 @@ const getAllOrders = async () => {
 
 const orderService = {
   checkout,
-  handleWebhook,
+  verifySession,
   processCheckoutSessionCompleted,
   getMyOrders,
   getAllOrders,
