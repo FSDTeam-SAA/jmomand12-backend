@@ -2,7 +2,7 @@ import { ISettings } from '../settings/settings.interface';
 
 export const AUCTION_FEE_RATES = {
   BUYER_PREMIUM_RATE: 15, // 15%
-  VIRGINIA_SALES_TAX_RATE: 5.5, // 5.5%
+  VIRGINIA_SALES_TAX_RATE: 6, // 6% (used until an admin saves a rate in Settings)
   CREDIT_CARD_FEE_RATE: 3.3, // 3.3%
   DEFAULT_STATE: 'VA',
   DEFAULT_TAX_LABEL: 'Virginia Sales Tax',
@@ -25,6 +25,33 @@ export interface InvoiceChargeBreakdown {
 export const roundMoney = (amount: number) =>
   Math.round((Number(amount || 0) + Number.EPSILON) * 100) / 100;
 
+export interface ResolvedStateTax {
+  stateTaxRate: number;
+  stateTaxState: string;
+  stateTaxLabel: string;
+}
+
+// Single source of truth for the sales-tax rate, shared by auction invoices and Buy Now orders.
+export const resolveStateTax = (
+  settings?: Partial<ISettings> | null,
+  overrideRate?: number,
+): ResolvedStateTax => {
+  const stateTaxRate =
+    overrideRate ??
+    (settings?.stateTaxConfigured && Number.isFinite(Number(settings.stateTaxRate))
+      ? // Admin explicitly saved a rate, so honor it even when it is 0%.
+        Number(settings.stateTaxRate)
+      : settings?.stateTaxRate && Number(settings.stateTaxRate) > 0
+        ? Number(settings.stateTaxRate)
+        : AUCTION_FEE_RATES.VIRGINIA_SALES_TAX_RATE);
+
+  return {
+    stateTaxRate,
+    stateTaxState: settings?.stateTaxState || AUCTION_FEE_RATES.DEFAULT_STATE,
+    stateTaxLabel: settings?.stateTaxLabel || AUCTION_FEE_RATES.DEFAULT_TAX_LABEL,
+  };
+};
+
 export const calculateAuctionInvoiceCharges = (params: {
   winningBid: number;
   buyerPremiumEnabled?: boolean;
@@ -46,20 +73,11 @@ export const calculateAuctionInvoiceCharges = (params: {
       ? roundMoney(params.buyerPremiumAmount)
       : roundMoney(subtotal * (buyerPremiumRate / 100));
 
-  // Virginia Sales Tax: default 5.5% on taxable amount (winningBid + buyerPremium)
-  const stateTaxRate =
-    params.stateTaxRate ??
-    (params.settings?.stateTaxConfigured &&
-    Number.isFinite(Number(params.settings.stateTaxRate))
-      ? // Admin explicitly saved a rate, so honor it even when it is 0%.
-        Number(params.settings.stateTaxRate)
-      : params.settings?.stateTaxRate && Number(params.settings.stateTaxRate) > 0
-        ? Number(params.settings.stateTaxRate)
-        : AUCTION_FEE_RATES.VIRGINIA_SALES_TAX_RATE);
-  const stateTaxState =
-    params.settings?.stateTaxState || AUCTION_FEE_RATES.DEFAULT_STATE;
-  const stateTaxLabel =
-    params.settings?.stateTaxLabel || AUCTION_FEE_RATES.DEFAULT_TAX_LABEL;
+  // Sales tax: admin-configured rate wins (even 0%); otherwise the 6% default.
+  const { stateTaxRate, stateTaxState, stateTaxLabel } = resolveStateTax(
+    params.settings,
+    params.stateTaxRate,
+  );
 
   const taxableAmount = roundMoney(subtotal + buyerPremiumAmount);
   const salesTaxAmount = roundMoney(taxableAmount * (stateTaxRate / 100));

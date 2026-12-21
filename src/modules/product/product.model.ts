@@ -131,6 +131,12 @@ const productSchema = new Schema<IProduct>(
       default: 0,
       min: 0,
     },
+    // Units held by in-progress Buy Now checkouts (see order.reservation.ts)
+    reservedQuantity: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     price: {
       type: Number,
       min: 1,
@@ -174,6 +180,10 @@ productSchema.pre('validate', function (next) {
   }
 
   next();
+});
+
+productSchema.virtual('availableQuantity').get(function () {
+  return Math.max(0, (this.quantity ?? 0) - (this.reservedQuantity ?? 0));
 });
 
 productSchema.virtual('discountPercentage').get(function () {

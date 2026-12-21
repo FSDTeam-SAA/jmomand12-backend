@@ -2,6 +2,7 @@ import cron from 'node-cron';
 import logger from '../logger';
 import { activateAuctionsJob } from './jobs/activate-auctions.job';
 import { closeAuctionsJob } from './jobs/close-auctions.job';
+import { releaseExpiredReservationsJob } from './jobs/release-expired-reservations.job';
 import { processPaymentRetriesJob } from './jobs/process-payment-retries.job';
 import { processLastHourSystemBidsJob } from './jobs/process-last-hour-system-bids.job';
 
@@ -31,6 +32,22 @@ export const startAuctionCronJobs = (): void => {
         await closeAuctionsJob();
       } catch (error: any) {
         logger.error({ error }, 'Auction close cron job failed');
+      }
+    },
+    {
+      scheduled: true,
+      timezone: 'UTC',
+    },
+  );
+
+  // Release stock held by abandoned Buy Now checkouts
+  cron.schedule(
+    '* * * * *',
+    async () => {
+      try {
+        await releaseExpiredReservationsJob();
+      } catch (error: any) {
+        logger.error({ error }, 'Expired reservation release cron job failed');
       }
     },
     {

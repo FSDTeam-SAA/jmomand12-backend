@@ -118,6 +118,10 @@ const handleStripeWebhook = async (req: Request, res: Response) => {
     if (event.type === 'checkout.session.completed') {
       const session = event.data.object as Stripe.Checkout.Session;
       result = await orderService.processCheckoutSessionCompleted(session);
+    } else if (event.type === 'checkout.session.expired') {
+      // Checkout timed out unpaid: release the units held for that order
+      const session = event.data.object as Stripe.Checkout.Session;
+      result = await orderService.processCheckoutSessionExpired(session);
     } else if (event.type === 'payment_intent.succeeded') {
       const paymentIntent = event.data.object as Stripe.PaymentIntent;
       // Payment succeeded - update records

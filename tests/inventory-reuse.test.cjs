@@ -75,6 +75,8 @@ for (const amount of [0, 100]) {
     const auctionService = loadService('src/modules/auction/auction.service.ts', {
       '../product/product.model': productModel,
       '../user/user.model': { User: { findOne: async () => ({}) } },
+      // new auctions snapshot the admin buyer's premium (0% by default)
+      '../settings/settings.model': { findOne: () => query({ buyerPremiumPercent: 0 }) },
       '../../utils/product.utils': { generateAuctionId: async () => 'AUCTION-2' },
       './auction.model': { create: async () => newAuction },
       '../AuctionProduct/AuctionProduct.model': {

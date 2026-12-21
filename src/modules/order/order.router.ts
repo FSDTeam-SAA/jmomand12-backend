@@ -13,6 +13,20 @@ router.post(
   orderController.checkout
 );
 
+// Tax + final total for the current cart, shown before the customer pays
+router.get(
+  '/checkout-preview',
+  auth(USER_ROLE.USER),
+  orderController.getCheckoutPreview
+);
+
+// Customer left Stripe Checkout without paying: release the items held for them
+router.post(
+  '/cancel',
+  auth(USER_ROLE.USER),
+  orderController.cancelCheckout
+);
+
 // Raw Stripe webhook endpoint to process session completion events.
 // This route must not be protected by authentication.
 router.get('/webhook', (_req, res) => {

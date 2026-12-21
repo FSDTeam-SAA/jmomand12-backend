@@ -9,7 +9,7 @@ import { createCode128Png } from '../../utils/barcode';
 import { companyName } from '../../lib/globalType';
 import { User } from '../user/user.model';
 import Invoice from './invoice.model';
-import { InvoiceChargeBreakdown } from './invoice.utils';
+import { AUCTION_FEE_RATES, InvoiceChargeBreakdown } from './invoice.utils';
 
 const generateInvoiceNumber = async () => {
   const year = new Date().getFullYear();
@@ -121,9 +121,9 @@ const sendWinnerInvoiceEmail = async (params: {
 
                     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-top:1px solid #e2e8f0;">
                       ${row('Winning bid', money(charges.subtotal))}
-                      ${charges.buyerPremiumAmount > 0 ? row(`Buyer premium (${charges.buyerPremiumRate ?? 15}%)`, money(charges.buyerPremiumAmount)) : ''}
-                      ${row(`${escapeHtml(charges.stateTaxLabel || 'Virginia Sales Tax')} (${charges.stateTaxRate ?? 5.5}%)`, money(charges.salesTaxAmount))}
-                      ${row(`Credit card fee (${charges.creditCardFeeRate ?? 3.3}%)`, money(charges.creditCardFeeAmount ?? 0))}
+                      ${charges.buyerPremiumAmount > 0 ? row(`Buyer premium (${charges.buyerPremiumRate ?? AUCTION_FEE_RATES.BUYER_PREMIUM_RATE}%)`, money(charges.buyerPremiumAmount)) : ''}
+                      ${row(`${escapeHtml(charges.stateTaxLabel || 'Virginia Sales Tax')} (${charges.stateTaxRate ?? AUCTION_FEE_RATES.VIRGINIA_SALES_TAX_RATE}%)`, money(charges.salesTaxAmount))}
+                      ${row(`Credit card fee (${charges.creditCardFeeRate ?? AUCTION_FEE_RATES.CREDIT_CARD_FEE_RATE}%)`, money(charges.creditCardFeeAmount ?? 0))}
                     </table>
                     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-top:2px solid #0f172a;">
                       ${row('Total paid', money(charges.totalAmount), true)}
@@ -184,14 +184,14 @@ const createPaidInvoice = async (params: {
   const pickupQrDataUrl = await createPickupQrDataUrl(pickupToken);
   const charges = params.charges ?? {
     subtotal: params.amount,
-    buyerPremiumRate: 15,
+    buyerPremiumRate: AUCTION_FEE_RATES.BUYER_PREMIUM_RATE,
     buyerPremiumAmount: 0,
     salesTaxAmount: 0,
     taxableAmount: params.amount,
-    creditCardFeeRate: 3.3,
+    creditCardFeeRate: AUCTION_FEE_RATES.CREDIT_CARD_FEE_RATE,
     creditCardFeeAmount: 0,
     totalAmount: params.amount,
-    stateTaxRate: 5.5,
+    stateTaxRate: AUCTION_FEE_RATES.VIRGINIA_SALES_TAX_RATE,
     stateTaxState: 'VA',
     stateTaxLabel: 'Virginia Sales Tax',
   };
@@ -248,14 +248,14 @@ const createFailedPaymentInvoice = async (params: {
   const pickupToken = crypto.randomBytes(32).toString('hex');
   const charges = params.charges ?? {
     subtotal: params.amount,
-    buyerPremiumRate: 15,
+    buyerPremiumRate: AUCTION_FEE_RATES.BUYER_PREMIUM_RATE,
     buyerPremiumAmount: 0,
     salesTaxAmount: 0,
     taxableAmount: params.amount,
-    creditCardFeeRate: 3.3,
+    creditCardFeeRate: AUCTION_FEE_RATES.CREDIT_CARD_FEE_RATE,
     creditCardFeeAmount: 0,
     totalAmount: params.amount,
-    stateTaxRate: 5.5,
+    stateTaxRate: AUCTION_FEE_RATES.VIRGINIA_SALES_TAX_RATE,
     stateTaxState: 'VA',
     stateTaxLabel: 'Virginia Sales Tax',
   };

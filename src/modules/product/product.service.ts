@@ -985,7 +985,7 @@ const getInventoryProducts = async (query: Record<string, unknown>) => {
     .skip(skip)
     .limit(limitNumber)
     .select(
-      'inventoryId title description category condition images color type quantity price retailPrice reservePrice day manufacturer inventoryStatus',
+      'inventoryId title description category condition images color type quantity reservedQuantity price retailPrice reservePrice day manufacturer inventoryStatus',
     );
 
   const total = await Product.countDocuments(filter);

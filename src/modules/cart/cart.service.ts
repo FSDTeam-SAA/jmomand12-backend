@@ -39,13 +39,19 @@ const addToCartOrWishlist = async (email: string, payload: ICart) => {
       );
     }
 
-    if (!product.quantity || product.quantity <= 0) {
-      throw new AppError('Product is out of stock', StatusCodes.BAD_REQUEST);
+    // Units held by other customers' in-progress checkouts are not available
+    const available = (product.quantity || 0) - (product.reservedQuantity || 0);
+
+    if (available <= 0) {
+      throw new AppError(
+        'Product is currently unavailable. Another customer is checking out with it.',
+        StatusCodes.BAD_REQUEST,
+      );
     }
 
-    if (quantity > product.quantity) {
+    if (quantity > available) {
       throw new AppError(
-        `Only ${product.quantity} item(s) available in stock`,
+        `Only ${available} item(s) available in stock`,
         StatusCodes.BAD_REQUEST,
       );
     }
@@ -62,9 +68,10 @@ const addToCartOrWishlist = async (email: string, payload: ICart) => {
     if (type === 'cart') {
       const newQuantity = (existingItem.quantity || 1) + quantity;
 
-      if (newQuantity > (product.quantity || 0)) {
+      const availableForCart = (product.quantity || 0) - (product.reservedQuantity || 0);
+      if (newQuantity > availableForCart) {
         throw new AppError(
-          `Only ${product.quantity} item(s) available in stock`,
+          `Only ${Math.max(0, availableForCart)} item(s) available in stock`,
           StatusCodes.BAD_REQUEST,
         );
       }
@@ -178,9 +185,10 @@ const updateCartQuantity = async (
   }
 
   if (action === 'increase') {
-    if (!product.quantity || cartItem.quantity! >= product.quantity) {
+    const availableToIncrease = (product.quantity || 0) - (product.reservedQuantity || 0);
+    if (availableToIncrease <= 0 || cartItem.quantity! >= availableToIncrease) {
       throw new AppError(
-        `Only ${product.quantity ?? 0} item(s) available in stock`,
+        `Only ${Math.max(0, availableToIncrease)} item(s) available in stock`,
         StatusCodes.BAD_REQUEST,
       );
     }

@@ -44,6 +44,8 @@ export interface IProduct {
   color: [string];
   type: 'for_sale' | 'for_auction';
   quantity?: number;
+  // Units held by in-progress checkouts; sellable stock is quantity - reservedQuantity.
+  reservedQuantity?: number;
   price?: number;
   retailPrice?: number;
   discountPercentage?: number;

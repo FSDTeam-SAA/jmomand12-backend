@@ -44,6 +44,10 @@ const orderSchema = new Schema<IOrder>(
         message: 'Order must contain at least one item',
       },
     },
+    subtotal: { type: Number, min: 0 },
+    salesTaxAmount: { type: Number, min: 0 },
+    stateTaxRate: { type: Number, min: 0 },
+    stateTaxLabel: { type: String, trim: true },
     totalAmount: {
       type: Number,
       required: true,
@@ -51,10 +55,13 @@ const orderSchema = new Schema<IOrder>(
     },
     status: {
       type: String,
-      enum: ['pending', 'paid', 'failed', 'cancelled'],
+      enum: ['pending', 'paid', 'failed', 'cancelled', 'refunded'],
       default: 'pending',
       index: true,
     },
+    reservationActive: { type: Boolean, default: false },
+    reservationExpiresAt: Date,
+    refundId: String,
     stripeSessionId: String,
     stripePaymentIntentId: String,
     paidAt: Date,
@@ -77,6 +84,8 @@ const orderSchema = new Schema<IOrder>(
     versionKey: false,
   }
 );
+
+orderSchema.index({ status: 1, reservationActive: 1, reservationExpiresAt: 1 });
 
 const Order = model<IOrder>('Order', orderSchema);
 export default Order;
