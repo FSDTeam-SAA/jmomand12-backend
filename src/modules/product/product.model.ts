@@ -170,7 +170,8 @@ productSchema.pre('validate', function (next) {
       return next(new Error('Price is required for sale products'));
     }
 
-    if (this.quantity == null || this.quantity <= 0) {
+    // Sold items are the exception: marking an item sold sets its quantity to 0.
+    if (this.quantity == null || (this.quantity <= 0 && this.inventoryStatus !== 'sold')) {
       return next(new Error('Quantity is required for sale products'));
     }
 
