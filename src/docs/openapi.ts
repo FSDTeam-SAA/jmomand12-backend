@@ -1693,15 +1693,26 @@ const openApiDocumentBase = {
       post: {
         tags: ['Invoices'],
         security: bearer,
-        summary: 'Admin: verify a pickup QR token or pickup code',
+        summary: 'Admin: look up a purchase by pickup code or scanned QR (auction or Buy Now)',
         requestBody: { required: true, content: json({ tokenOrCode: 'A1B2C3D4' }) },
-        responses: {
-          200: success(
-            'Pickup token verified successfully',
-            {},
-            { completePickup: '/api/v1/pickups/complete' },
-          ),
-        },
+        responses: { 200: success('Pickup code found') },
+      },
+    },
+    '/invoices/confirm-pickup': {
+      post: {
+        tags: ['Invoices'],
+        security: bearer,
+        summary: 'Admin: record a paid purchase as picked up',
+        requestBody: { required: true, content: json({ tokenOrCode: 'A1B2C3D4' }) },
+        responses: { 200: success('Marked as picked up') },
+      },
+    },
+    '/barcodes': {
+      get: {
+        tags: ['Invoices'],
+        summary: 'Code 128 barcode PNG for an inventory ID',
+        parameters: [{ name: 'text', in: 'query', required: true, schema: { type: 'string' } }],
+        responses: { 200: { description: 'PNG image' } },
       },
     },
     '/pickups/slots': {

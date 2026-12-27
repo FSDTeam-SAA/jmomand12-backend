@@ -6,6 +6,7 @@ import { StatusCodes } from 'http-status-codes';
 import config from '../../config';
 import AppError from '../../errors/AppError';
 import sendEmail from '../../utils/sendEmail';
+import { createCode128Png } from '../../utils/barcode';
 import { Cart } from '../cart/cart.model';
 import Product from '../product/product.model';
 import { User } from '../user/user.model';
@@ -54,7 +55,7 @@ const sendOrderConfirmationEmail = async (params: {
   to: string;
   customerName: string;
   orderNumber: string;
-  items: { title: string; quantity: number; price: number }[];
+  items: { title: string; inventoryId?: string; quantity: number; price: number }[];
   totalAmount: number;
   subtotal?: number;
   salesTaxAmount?: number;
@@ -71,6 +72,24 @@ const sendOrderConfirmationEmail = async (params: {
         ).toFixed(2)}</li>`
     )
     .join('');
+
+  // Images are attached inline (cid:) because most mail apps block data: URLs.
+  const attachments: { filename: string; content: Buffer; contentType: string; cid: string }[] = [];
+  const attach = (cid: string, content: Buffer) =>
+    attachments.push({ filename: `${cid}.png`, content, contentType: 'image/png', cid });
+
+  const qr = params.pickupQrDataUrl?.match(/^data:image\/png;base64,(.+)$/);
+  if (qr) attach('pickup-qr', Buffer.from(qr[1], 'base64'));
+
+  let barcodes = '';
+  for (let index = 0; index < params.items.length; index += 1) {
+    const item = params.items[index];
+    const png = item.inventoryId ? await createCode128Png(item.inventoryId) : null;
+    if (!png) continue;
+    attach(`item-barcode-${index}`, png);
+    barcodes += `<p style="margin:12px 0;">${item.title} &middot; ${item.inventoryId}<br/>
+      <img alt="Barcode ${item.inventoryId}" src="cid:item-barcode-${index}" style="max-width:100%;" /></p>`;
+  }
 
   await sendEmail({
     to: params.to,
@@ -91,14 +110,12 @@ const sendOrderConfirmationEmail = async (params: {
         }
         <p><strong>Total Paid:</strong> $${params.totalAmount.toFixed(2)}</p>
         <p><strong>Pickup Code:</strong> ${params.pickupCode}</p>
-        ${
-          params.pickupQrDataUrl
-            ? `<p><img alt="Pickup QR Code" src="${params.pickupQrDataUrl}" width="180" height="180" /></p>`
-            : ''
-        }
+        ${qr ? '<p><img alt="Pickup QR Code" src="cid:pickup-qr" width="180" height="180" /></p>' : ''}
+        ${barcodes}
         <p>Please schedule your pickup from your customer dashboard before visiting the warehouse.</p>
       </div>
     `,
+    attachments,
   });
 };
 
@@ -500,6 +517,7 @@ const processCheckoutSessionCompleted = async (session: Stripe.Checkout.Session)
   if (customer) {
     const emailItems = order.items.map((item) => ({
       title: (item.product as any).title || 'Product',
+      inventoryId: (item.product as any).inventoryId,
       quantity: item.quantity,
       price: item.price,
     }));

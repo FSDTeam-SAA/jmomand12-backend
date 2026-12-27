@@ -350,29 +350,12 @@ const getAllInvoices = async () => {
     .sort({ createdAt: -1 });
 };
 
-const verifyPickupToken = async (tokenOrCode: string) => {
-  const tokenHash = hashPickupToken(tokenOrCode);
-  const invoice = await Invoice.findOne({
-    $or: [{ pickupTokenHash: tokenHash }, { pickupCode: tokenOrCode.toUpperCase() }],
-  })
-    .populate('customer', 'firstName lastName email phone')
-    .populate('product')
-    .populate('auction');
-
-  if (!invoice) {
-    throw new AppError('Invalid pickup QR or pickup code', StatusCodes.NOT_FOUND);
-  }
-
-  return invoice;
-};
-
 const invoiceService = {
   createPaidInvoice,
   createFailedPaymentInvoice,
   markFailedInvoicePaid,
   getMyInvoices,
   getAllInvoices,
-  verifyPickupToken,
 };
 
 export default invoiceService;

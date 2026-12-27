@@ -78,6 +78,8 @@ const orderSchema = new Schema<IOrder>(
       index: true,
     },
     pickupQrDataUrl: String,
+    pickedUpAt: Date,
+    pickedUpBy: { type: Schema.Types.ObjectId, ref: 'User' },
   },
   {
     timestamps: true,

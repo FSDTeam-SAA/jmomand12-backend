@@ -5,6 +5,7 @@ import contactRouter from '../modules/contact/contact.router';
 import productRouter from '../modules/product/product.router';
 import auctionRouter from '../modules/auction/auction.router';
 import paymentRouter from '../modules/payment/payment.router';
+import barcodeRouter from '../modules/barcode/barcode.router';
 import invoiceRouter from '../modules/invoice/invoice.router';
 import pickupRouter from '../modules/pickup/pickup.router';
 import notificationRouter from '../modules/notification/notification.router';
@@ -30,6 +31,7 @@ const moduleRoutes = [
   { path: '/payment', route: paymentRouter },
   { path: '/payments', route: paymentRouter },
   { path: '/invoices', route: invoiceRouter },
+  { path: '/barcodes', route: barcodeRouter },
   { path: '/pickups', route: pickupRouter },
   { path: '/notifications', route: notificationRouter },
   { path: '/settings', route: settingsRouter },

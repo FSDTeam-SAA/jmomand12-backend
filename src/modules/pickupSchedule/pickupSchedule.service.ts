@@ -101,18 +101,23 @@ const findLotForPickupRequest = async ({
     );
   }
 
+  const openLots = paidLots.filter((lot) => lot.pickupStatus !== 'completed');
+  if (!openLots.length) {
+    throw new AppError('This item has already been picked up.', StatusCodes.CONFLICT);
+  }
+
   const existingRequests = await PickupSchedule.find({
     userId,
     auctionId,
-    auctionProductId: { $in: paidLots.map((lot) => lot._id) },
+    auctionProductId: { $in: openLots.map((lot) => lot._id) },
   });
   const requestByLot = new Map(
     existingRequests.map((request) => [request.auctionProductId.toString(), request]),
   );
 
   const auctionProduct =
-    paidLots.find((lot) => !requestByLot.has(lot._id.toString())) ??
-    paidLots.find((lot) => isResubmittable(requestByLot.get(lot._id.toString())?.status));
+    openLots.find((lot) => !requestByLot.has(lot._id.toString())) ??
+    openLots.find((lot) => isResubmittable(requestByLot.get(lot._id.toString())?.status));
 
   if (!auctionProduct) {
     throw new AppError('Pickup request already exists.', StatusCodes.CONFLICT);

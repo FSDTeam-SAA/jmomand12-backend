@@ -25,6 +25,9 @@ export interface IInvoice {
   pickupCode: string;
   pickupTokenHash: string;
   pickupQrDataUrl?: string;
+  // Set when staff confirm the hand-over at the warehouse
+  pickedUpAt?: Date;
+  pickedUpBy?: Types.ObjectId;
   paidAt?: Date;
   paymentFailureReason?: string;
 }

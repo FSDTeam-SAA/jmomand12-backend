@@ -116,6 +116,8 @@ const invoiceSchema = new Schema<IInvoice>(
       index: true,
     },
     pickupQrDataUrl: String,
+    pickedUpAt: Date,
+    pickedUpBy: { type: Schema.Types.ObjectId, ref: 'User' },
     paidAt: Date,
     paymentFailureReason: String,
   },

@@ -136,6 +136,7 @@ function buildWorld() {
     './order.reservation': reservation,
     '../../utils/stripe.utils': { getStripe: () => stripe },
     '../../utils/sequence': { nextYearlyNumber: async () => `ORD-2026-${1001 + orders.size}` },
+    '../../utils/barcode': loadTs('src/utils/barcode.ts'),
   }).default;
 
   return { addProduct, addUser, addCartItem, products, orders, carts, sent, stripeCalls, reservation, orderService, AppError };
@@ -312,4 +313,27 @@ test('the expiry sweeper releases only reservations whose window has passed', as
   assert.equal(aliceOrder.status, 'cancelled');
   assert.equal(bobOrder.status, 'pending');
   assert.equal(desk.reservedQuantity, 1);
+});
+
+test('the Buy Now confirmation email attaches the pickup QR and one barcode per item', async () => {
+  const w = buildWorld();
+  const desk = w.addProduct({ inventoryId: 'INV-100' });
+  const lamp = w.addProduct({ title: 'Lamp', inventoryId: 'INV-101' });
+  const alice = w.addUser('alice@example.com');
+  w.addCartItem(alice, desk);
+  w.addCartItem(alice, lamp);
+  await w.orderService.checkout('alice@example.com');
+  const order = [...w.orders.values()][0];
+  await w.orderService.processCheckoutSessionCompleted({
+    payment_status: 'paid', payment_intent: 'pi_1', metadata: { checkoutType: 'cart', orderId: String(order._id) },
+  });
+
+  const mail = w.sent.confirmations[0];
+  assert.deepEqual(mail.attachments.map((a) => a.cid), ['pickup-qr', 'item-barcode-0', 'item-barcode-1']);
+  for (const attachment of mail.attachments) {
+    assert.equal(attachment.content.subarray(1, 4).toString(), 'PNG');
+    assert.ok(mail.html.includes(`cid:${attachment.cid}`), attachment.cid);
+  }
+  assert.ok(!mail.html.includes('data:image'), 'mail apps block data: images');
+  assert.match(mail.html, /INV-101/);
 });
