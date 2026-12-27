@@ -355,20 +355,25 @@ const chargeSavedPaymentMethod = async (params: {
   amount: number;
   description: string;
   metadata: Record<string, string>;
+  // Stripe returns the original payment instead of charging again for a repeated key.
+  idempotencyKey: string;
 }): Promise<Stripe.PaymentIntent> => {
   const stripeClient = requireStripe();
 
   try {
-    return await stripeClient.paymentIntents.create({
-      amount: Math.round(params.amount * 100),
-      currency: 'usd',
-      customer: params.customerId,
-      payment_method: params.paymentMethodId,
-      off_session: true,
-      confirm: true,
-      description: params.description,
-      metadata: params.metadata,
-    });
+    return await stripeClient.paymentIntents.create(
+      {
+        amount: Math.round(params.amount * 100),
+        currency: 'usd',
+        customer: params.customerId,
+        payment_method: params.paymentMethodId,
+        off_session: true,
+        confirm: true,
+        description: params.description,
+        metadata: params.metadata,
+      },
+      { idempotencyKey: params.idempotencyKey },
+    );
   } catch (error) {
     return toAppStripeError(error);
   }
@@ -421,11 +426,13 @@ const processPaymentRetry = async (retryId: string): Promise<{
   }
 
   const auctionProduct = await AuctionProduct.findById(retry.auctionProductId);
-  if (!auctionProduct || auctionProduct.status === 'unsold') {
+  // Only a lot that is still waiting for its payment may be charged.
+  if (!auctionProduct || auctionProduct.status !== 'payment_failed') {
+    const reason = `Auction product is "${auctionProduct?.status ?? 'missing'}"`;
     retry.status = 'failed';
-    retry.failureReason = 'Auction product is unsold';
+    retry.failureReason = reason;
     await retry.save();
-    throw new AppError('Cannot retry payment: Auction product is unsold', StatusCodes.BAD_REQUEST);
+    throw new AppError(`Cannot retry payment: ${reason}`, StatusCodes.BAD_REQUEST);
   }
 
   const winner = await User.findById(retry.winnerId);
@@ -445,6 +452,7 @@ const processPaymentRetry = async (retryId: string): Promise<{
         winnerId: retry.winnerId.toString(),
         retryAttempt: (retry.retryCount + 1).toString(),
       },
+      idempotencyKey: `auction-lot-${retry.auctionProductId}-retry-${retry.retryCount + 1}`,
     });
 
     // Mark retry as successful

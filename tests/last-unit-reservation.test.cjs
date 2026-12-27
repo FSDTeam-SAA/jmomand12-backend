@@ -135,6 +135,7 @@ function buildWorld() {
     './order.pricing': pricing,
     './order.reservation': reservation,
     '../../utils/stripe.utils': { getStripe: () => stripe },
+    '../../utils/sequence': { nextYearlyNumber: async () => `ORD-2026-${1001 + orders.size}` },
   }).default;
 
   return { addProduct, addUser, addCartItem, products, orders, carts, sent, stripeCalls, reservation, orderService, AppError };

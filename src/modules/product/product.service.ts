@@ -796,6 +796,17 @@ const updateProduct = async (
   return result;
 };
 
+// Orders that tie an item down: ones that were paid (or refunded), and checkouts that are
+// being paid right now. An abandoned or expired checkout does not count.
+const findBlockingOrder = (productId: unknown) =>
+  Order.findOne({
+    'items.product': productId,
+    $or: [
+      { status: { $in: ['paid', 'refunded'] } },
+      { status: 'pending', reservationActive: true },
+    ],
+  }).select('status');
+
 const deleteProduct = async (id: string, email: string) => {
   const user = await User.isUserExistByEmail(email);
   if (!user) {
@@ -822,10 +833,12 @@ const deleteProduct = async (id: string, email: string) => {
     );
   }
 
-  const hasOrders = await Order.exists({ 'items.product': product._id });
-  if (hasOrders) {
+  const blockingOrder = await findBlockingOrder(product._id);
+  if (blockingOrder) {
     throw new AppError(
-      'This item cannot be deleted because customers have ordered it.',
+      blockingOrder.status === 'pending'
+        ? 'A customer is paying for this item right now. Try again once their checkout finishes or expires.'
+        : 'This item cannot be deleted because customers have ordered it.',
       StatusCodes.BAD_REQUEST,
     );
   }
@@ -885,10 +898,12 @@ const markProductSold = async (id: string, email: string) => {
     throw new AppError('This item is already marked as sold.', StatusCodes.BAD_REQUEST);
   }
 
-  const hasOrders = await Order.exists({ 'items.product': product._id });
-  if (hasOrders) {
+  const blockingOrder = await findBlockingOrder(product._id);
+  if (blockingOrder) {
     throw new AppError(
-      'This item has online orders, so it cannot be marked as sold in the warehouse.',
+      blockingOrder.status === 'pending'
+        ? 'A customer is paying for this item right now. Try again once their checkout finishes or expires.'
+        : 'This item has online orders, so it cannot be marked as sold in the warehouse.',
       StatusCodes.BAD_REQUEST,
     );
   }
@@ -913,7 +928,15 @@ const markProductSold = async (id: string, email: string) => {
         StatusCodes.BAD_REQUEST,
       );
     }
+  }
 
+  // Check the item can be saved before removing it from auctions and carts.
+  product.inventoryStatus = 'sold';
+  product.soldAt = new Date();
+  product.quantity = 0;
+  await product.validate();
+
+  if (lots.length) {
     await AuctionProduct.deleteMany({ _id: { $in: lots.map((lot) => lot._id) } });
     await Auction.updateMany(
       { _id: { $in: lots.map((lot) => lot.auctionId) } },
@@ -923,10 +946,6 @@ const markProductSold = async (id: string, email: string) => {
   }
 
   await Cart.deleteMany({ productId: product._id });
-
-  product.inventoryStatus = 'sold';
-  product.soldAt = new Date();
-  product.quantity = 0;
   await product.save();
 
   return product;

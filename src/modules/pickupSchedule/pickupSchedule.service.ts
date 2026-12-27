@@ -3,6 +3,7 @@ import AppError from '../../errors/AppError';
 import Auction from '../auction/auction.model';
 import PickupSchedule from './pickupSchedule.model';
 import AuctionProduct from '../AuctionProduct/AuctionProduct.model';
+import Product from '../product/product.model';
 import { User } from '../user/user.model';
 import Settings from '../settings/settings.model';
 
@@ -306,6 +307,15 @@ const LOT_PICKUP_STATUS: Record<string, 'pending' | 'scheduled' | 'completed'> =
   completed: 'completed',
 };
 
+// Same for the item's status in the admin inventory list.
+const ITEM_PICKUP_STATUS: Record<string, 'ready_for_pickup' | 'pickup_scheduled' | 'completed'> = {
+  requested: 'ready_for_pickup',
+  approved: 'pickup_scheduled',
+  rejected: 'ready_for_pickup',
+  cancelled: 'ready_for_pickup',
+  completed: 'completed',
+};
+
 const updatePickupScheduleStatus = async (id: string, status: string) => {
   if (!ALLOWED_STATUSES.includes(status as (typeof ALLOWED_STATUSES)[number])) {
     throw new AppError(
@@ -336,10 +346,15 @@ const updatePickupScheduleStatus = async (id: string, status: string) => {
   }
   await schedule.save();
 
-  await AuctionProduct.updateOne(
-    { _id: schedule.auctionProductId },
-    { pickupStatus: LOT_PICKUP_STATUS[status] },
-  );
+  const lot = await AuctionProduct.findByIdAndUpdate(schedule.auctionProductId, {
+    pickupStatus: LOT_PICKUP_STATUS[status],
+  });
+  if (lot) {
+    await Product.updateOne(
+      { _id: lot.productId },
+      { inventoryStatus: ITEM_PICKUP_STATUS[status] },
+    );
+  }
 
   // Return the fully populated record, so the admin screen keeps showing
   // customer/product details after a status change.
@@ -365,6 +380,13 @@ const updatePickupFeeStatus = async (id: string, feeStatus: string) => {
 
   if (!schedule.isAlternativeDate || !(schedule.feeAmount > 0)) {
     throw new AppError('This pickup request has no fee.', StatusCodes.BAD_REQUEST);
+  }
+
+  if (feeStatus !== 'waived' && schedule.feeStatus === 'proposed') {
+    throw new AppError(
+      'Approve the pickup request before collecting its fee.',
+      StatusCodes.BAD_REQUEST,
+    );
   }
 
   await PickupSchedule.updateMany(

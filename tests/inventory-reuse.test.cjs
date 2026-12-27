@@ -59,7 +59,7 @@ for (const amount of [0, 100]) {
       '../../logger': logger,
       '../../modules/product/product.model': productModel,
       '../../modules/AuctionProduct/AuctionProduct.model': { find: async () => [oldLot] },
-      '../../modules/auction/auction.model': { findByIdAndUpdate: async () => {} },
+      '../../modules/auction/auction.model': { findOneAndUpdate: async () => ({}) },
       '../../modules/bid/bid.model': { distinct: async () => [] },
       '../../socket/notification.service': { emitAuctionStatusUpdate() {} },
     });

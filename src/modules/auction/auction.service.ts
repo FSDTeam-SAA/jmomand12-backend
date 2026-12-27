@@ -114,12 +114,77 @@ const resolveAuctionStatus = (startsAt: Date, endsAt: Date): AuctionStatus => {
   return 'ended';
 };
 
+// Checked before anything is saved, so a bad form never leaves a half-created auction behind.
+const validateAuctionPayload = (payload: any) => {
+  const fail = (message: string): never => {
+    throw new AppError(message, StatusCodes.BAD_REQUEST);
+  };
+  const isWholeDays = (value: unknown) => Number.isInteger(value) && (value as number) >= 1;
+
+  if (!payload.title?.trim()) fail('Please provide an auction title.');
+
+  const schedule = payload.auctionSchedule;
+  if (!schedule?.startDate || !schedule?.startTime) {
+    fail('Please select the auction start date and time.');
+  }
+  if (Number.isNaN(new Date(`${schedule.startDate}T${schedule.startTime}:00`).getTime())) {
+    fail('Please choose a valid auction start date and time.');
+  }
+  if (!isWholeDays(schedule.durationInDays)) {
+    fail('Please select an auction duration of at least 1 day.');
+  }
+
+  const startingBid = payload.startingBid;
+  if (!Number.isFinite(startingBid) || startingBid < 0) {
+    fail('Starting bid must be 0 or more.');
+  }
+  if (!Number.isFinite(payload.bidIncrement) || payload.bidIncrement < 1) {
+    fail('Bid increment must be at least $1.');
+  }
+
+  const pickup = payload.pickupSchedule;
+  if (pickup) {
+    if (!pickup.startDate || !pickup.endDate || !pickup.dailyStartTime || !pickup.dailyEndTime) {
+      fail('Please fill in the pickup start/end dates and daily pickup times.');
+    }
+    const pickupStart = new Date(pickup.startDate).getTime();
+    const pickupEnd = new Date(pickup.endDate).getTime();
+    if (Number.isNaN(pickupStart) || Number.isNaN(pickupEnd)) {
+      fail('Please choose valid pickup dates.');
+    }
+    if (pickupEnd < pickupStart) fail('Pickup end date cannot be before the start date.');
+    if (!isWholeDays(pickup.durationInDays)) {
+      fail('Please select a pickup duration of at least 1 day.');
+    }
+  }
+};
+
+// Puts items back in stock after their auction is cancelled or deleted, except items that
+// were sold or that are already in another auction.
+const returnProductsToStock = async (productIds: Types.ObjectId[], auctionId: Types.ObjectId) => {
+  const lockedElsewhere = await AuctionProduct.distinct('productId', {
+    productId: { $in: productIds },
+    auctionId: { $ne: auctionId },
+    status: { $in: LOCKING_AUCTION_PRODUCT_STATUSES },
+  });
+
+  await Product.updateMany(
+    {
+      _id: { $in: productIds, $nin: lockedElsewhere },
+      inventoryStatus: { $in: ['auction_active', 'auction_ended', 'unsold', 'available'] },
+    },
+    { inventoryStatus: 'available' },
+  );
+};
+
 const createAuction = async (payload: any, email: string) => {
   const admin = await User.findOne({ email });
 
   if (!admin) {
     throw new AppError('Admin account not found', StatusCodes.FORBIDDEN);
   }
+
+  validateAuctionPayload(payload);
 
   const requestedProductIds: unknown[] = Array.isArray(payload.products) ? payload.products : [];
   const productIds = Array.from(new Set(requestedProductIds.map((productId) => String(productId))));
@@ -557,12 +622,20 @@ const cancelAuction = async (id: string, reason?: string) => {
   auction.cancelledAt = new Date();
   await auction.save();
 
-  // Lots that are already sold or awaiting payment keep their status.
+  // Lots that are already sold or awaiting payment keep their status, and their items stay
+  // out of stock.
+  const lotsToCancel = await AuctionProduct.find({
+    auctionId: auction._id,
+    status: { $nin: ['sold', 'payment_pending', 'payment_failed', 'cancelled'] },
+  }).select('productId');
   await AuctionProduct.updateMany(
-    { auctionId: auction._id, status: { $nin: ['sold', 'payment_pending', 'payment_failed'] } },
+    { _id: { $in: lotsToCancel.map((lot) => lot._id) } },
     { status: 'cancelled', cancelReason: trimmedReason, cancelledAt: new Date() },
   );
-  await Product.updateMany({ _id: { $in: auction.products } }, { inventoryStatus: 'available' });
+  await returnProductsToStock(
+    lotsToCancel.map((lot) => lot.productId as Types.ObjectId),
+    auction._id as Types.ObjectId,
+  );
   void invalidateCachePattern('cache:auction:*');
 
   // Bids are not deleted, so the bid history is preserved.
@@ -612,9 +685,9 @@ const deleteAuction = async (id: string) => {
   }
 
   await AuctionProduct.deleteMany({ auctionId: auction._id });
-  await Product.updateMany(
-    { _id: { $in: auction.products }, inventoryStatus: { $in: ['auction_active', 'auction_ended', 'unsold', 'available'] } },
-    { inventoryStatus: 'available' },
+  await returnProductsToStock(
+    auction.products as Types.ObjectId[],
+    auction._id as Types.ObjectId,
   );
   await Auction.findByIdAndDelete(auction._id);
   void invalidateCachePattern('cache:auction:*');
@@ -632,7 +705,11 @@ const closeAuction = async (id: string) => {
     throw new AppError('Only active auctions can be closed manually', StatusCodes.BAD_REQUEST);
   }
 
-  return auctionCronService.processAuction(auction);
+  const result = await auctionCronService.processAuction(auction);
+  if (result.alreadyClosed) {
+    throw new AppError('This auction is already being closed.', StatusCodes.CONFLICT);
+  }
+  return result;
 };
 
 const VALID_DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] as const;

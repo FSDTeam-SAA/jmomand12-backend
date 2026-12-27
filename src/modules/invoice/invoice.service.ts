@@ -5,20 +5,14 @@ import { StatusCodes } from 'http-status-codes';
 import config from '../../config';
 import AppError from '../../errors/AppError';
 import sendEmail from '../../utils/sendEmail';
+import { nextYearlyNumber } from '../../utils/sequence';
 import { createCode128Png } from '../../utils/barcode';
 import { companyName } from '../../lib/globalType';
 import { User } from '../user/user.model';
 import Invoice from './invoice.model';
 import { AUCTION_FEE_RATES, InvoiceChargeBreakdown } from './invoice.utils';
 
-const generateInvoiceNumber = async () => {
-  const year = new Date().getFullYear();
-  const count = await Invoice.countDocuments({
-    invoiceNumber: { $regex: `^INV-${year}-` },
-  });
-
-  return `INV-${year}-${String(count + 1001).padStart(4, '0')}`;
-};
+const generateInvoiceNumber = () => nextYearlyNumber('INV', Invoice, 'invoiceNumber');
 
 const generatePickupCode = () => crypto.randomBytes(4).toString('hex').toUpperCase();
 
@@ -285,6 +279,57 @@ const createFailedPaymentInvoice = async (params: {
   });
 };
 
+// A retried payment went through: turn the "payment failed" invoice into a paid one and
+// send the customer the winner email they did not get the first time.
+const markFailedInvoicePaid = async (params: {
+  auctionId: string;
+  productId: string;
+  customerId: string;
+  stripePaymentIntentId: string;
+  productTitle: string;
+}) => {
+  // The stored hash cannot be reversed into a QR code, so issue a fresh pickup token.
+  const pickupToken = crypto.randomBytes(32).toString('hex');
+  const pickupQrDataUrl = await createPickupQrDataUrl(pickupToken);
+
+  const invoice = await Invoice.findOneAndUpdate(
+    {
+      auction: new Types.ObjectId(params.auctionId),
+      product: new Types.ObjectId(params.productId),
+      customer: new Types.ObjectId(params.customerId),
+      status: 'payment_failed',
+    },
+    {
+      $set: {
+        status: 'paid',
+        paidAt: new Date(),
+        stripePaymentIntentId: params.stripePaymentIntentId,
+        pickupTokenHash: hashPickupToken(pickupToken),
+        pickupQrDataUrl,
+      },
+      $unset: { paymentFailureReason: 1 },
+    },
+    { new: true },
+  );
+  if (!invoice) return null;
+
+  const customer = await User.findById(params.customerId);
+  if (customer) {
+    await sendWinnerInvoiceEmail({
+      to: customer.email,
+      customerName: `${customer.firstName} ${customer.lastName}`,
+      productTitle: params.productTitle,
+      inventoryId: invoice.inventoryId,
+      invoiceNumber: invoice.invoiceNumber,
+      charges: invoice.toObject() as unknown as InvoiceChargeBreakdown,
+      pickupCode: invoice.pickupCode,
+      pickupQrDataUrl,
+    });
+  }
+
+  return invoice;
+};
+
 const getMyInvoices = async (email: string) => {
   const user = await User.findOne({ email });
   if (!user) {
@@ -324,6 +369,7 @@ const verifyPickupToken = async (tokenOrCode: string) => {
 const invoiceService = {
   createPaidInvoice,
   createFailedPaymentInvoice,
+  markFailedInvoicePaid,
   getMyInvoices,
   getAllInvoices,
   verifyPickupToken,

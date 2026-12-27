@@ -39,6 +39,10 @@ const addToCartOrWishlist = async (email: string, payload: ICart) => {
       );
     }
 
+    if (product.inventoryStatus !== 'available') {
+      throw new AppError('This item is no longer available.', StatusCodes.BAD_REQUEST);
+    }
+
     // Units held by other customers' in-progress checkouts are not available
     const available = (product.quantity || 0) - (product.reservedQuantity || 0);
 

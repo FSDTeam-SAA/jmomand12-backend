@@ -32,16 +32,11 @@ const isProbablyPlaceholderKey = (key?: string) => {
 };
 
 import { getStripe } from '../../utils/stripe.utils';
+import { nextYearlyNumber } from '../../utils/sequence';
 
 const requireStripe = (): Stripe => getStripe();
 
-const generateOrderNumber = async (): Promise<string> => {
-  const year = new Date().getFullYear();
-  const count = await Order.countDocuments({
-    orderNumber: { $regex: `^ORD-${year}-` },
-  });
-  return `ORD-${year}-${String(count + 1001).padStart(4, '0')}`;
-};
+const generateOrderNumber = () => nextYearlyNumber('ORD', Order, 'orderNumber');
 
 const generatePickupCode = () => crypto.randomBytes(4).toString('hex').toUpperCase();
 

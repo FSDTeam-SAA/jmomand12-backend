@@ -38,6 +38,8 @@ export interface IAuctionProcessingResult {
   processedProducts: number;
   productResults: IAuctionProductProcessingResult[];
   errors?: string[];
+  // Another request or the scheduler closed this auction first; nothing was done here.
+  alreadyClosed?: boolean;
 }
 
 export interface IAuctionCloseResult {
@@ -181,13 +183,30 @@ const processAuction = async (auction: {
 
   logger.info({ auctionId }, 'Processing auction close event');
 
+  // Only the caller that flips the auction from active to ended may charge winners. Without
+  // this, a double click on Close (or Close at the same moment as the scheduler) charged
+  // every winner more than once.
+  const claimed = await Auction.findOneAndUpdate(
+    { _id: auction._id, status: 'active' },
+    { status: 'ended' },
+  );
+  if (!claimed) {
+    return {
+      auctionId,
+      success: true,
+      message: `Auction ${auctionId} is already closed`,
+      processedProducts: 0,
+      productResults: [],
+      alreadyClosed: true,
+    };
+  }
+
   // Withdrawn (cancelled) lots are skipped: nobody should be charged for them.
   const auctionProducts = await AuctionProduct.find({
     auctionId: auction._id,
     status: { $ne: 'cancelled' },
   });
 
-  await Auction.findByIdAndUpdate(auction._id, { status: 'ended' });
   emitAuctionStatusUpdate(auctionId, {
     auctionId,
     status: 'ended',
@@ -326,6 +345,84 @@ const notifyAuctionProductBidders = async (
   );
 };
 
+const notifyWinnerAndBidders = async (params: {
+  auctionProduct: HydratedDocument<IAuctionProduct>;
+  winnerId: string;
+  productTitle: string;
+  invoiceId: Types.ObjectId;
+  amount: number;
+}) => {
+  await Promise.all([
+    createNotification({
+      to: new Types.ObjectId(params.winnerId),
+      id: params.auctionProduct._id as Types.ObjectId,
+      type: 'auction_won',
+      message: `You won ${params.productTitle}. Payment was collected successfully.`,
+    }),
+    createNotification({
+      to: new Types.ObjectId(params.winnerId),
+      id: params.invoiceId,
+      type: 'payment_success',
+      message: `Payment successful for ${params.productTitle}: $${params.amount.toFixed(2)}.`,
+    }),
+    notifyAuctionProductBidders(params.auctionProduct, {
+      type: 'auction_lost',
+      message: `Auction ended for ${params.productTitle}. Another bidder won.`,
+      excludeUserId: params.winnerId,
+    }),
+  ]);
+};
+
+// A retried payment went through: bring the lot, item and invoice to the same state as a
+// payment that succeeded the first time.
+const completeRetriedPayment = async (
+  retry: {
+    auctionProductId: Types.ObjectId;
+    auctionId: Types.ObjectId;
+    winnerId: Types.ObjectId;
+    amount: number;
+    productTitle?: string;
+  },
+  paymentIntentId: string,
+) => {
+  const auctionProduct = await AuctionProduct.findById(retry.auctionProductId);
+  if (!auctionProduct) return;
+
+  auctionProduct.status = 'sold';
+  auctionProduct.paymentStatus = 'paid';
+  auctionProduct.soldPrice = auctionProduct.highestBid.amount;
+  auctionProduct.lastPaymentRetryAt = new Date();
+  await auctionProduct.save();
+
+  await Product.findByIdAndUpdate(auctionProduct.productId, {
+    inventoryStatus: 'ready_for_pickup',
+  });
+
+  const productTitle = retry.productTitle || 'your item';
+  const invoice = await invoiceService.markFailedInvoicePaid({
+    auctionId: retry.auctionId.toString(),
+    productId: auctionProduct.productId.toString(),
+    customerId: retry.winnerId.toString(),
+    stripePaymentIntentId: paymentIntentId,
+    productTitle,
+  });
+  if (!invoice) {
+    logger.error(
+      { auctionProductId: auctionProduct._id.toString(), paymentIntentId },
+      'Payment retry succeeded but no failed invoice was found to mark as paid',
+    );
+    return;
+  }
+
+  await notifyWinnerAndBidders({
+    auctionProduct,
+    winnerId: retry.winnerId.toString(),
+    productTitle,
+    invoiceId: invoice._id as Types.ObjectId,
+    amount: retry.amount,
+  });
+};
+
 const assignWinner = async (auctionProduct: HydratedDocument<IAuctionProduct>): Promise<void> => {
   if (!auctionProduct.highestBid?.bidder) {
     throw new AppError('Cannot assign winner because highest bidder is missing', 500);
@@ -423,8 +520,9 @@ const processPayment = async (
     settings,
   });
 
+  let paymentIntent: Awaited<ReturnType<typeof paymentService.chargeSavedPaymentMethod>>;
   try {
-    const paymentIntent = await paymentService.chargeSavedPaymentMethod({
+    paymentIntent = await paymentService.chargeSavedPaymentMethod({
       customerId: winner.stripeCustomerId,
       paymentMethodId: winner.defaultPaymentMethodId,
       amount: charges.totalAmount,
@@ -440,63 +538,8 @@ const processPayment = async (
         creditCardFeeAmount: charges.creditCardFeeAmount.toString(),
         totalAmount: charges.totalAmount.toString(),
       },
+      idempotencyKey: `auction-lot-${auctionProduct._id}-initial`,
     });
-
-    const invoice = await invoiceService.createPaidInvoice({
-      auctionId: auctionProduct.auctionId.toString(),
-      productId: product._id.toString(),
-      customerId: winner._id.toString(),
-      inventoryId: product.inventoryId,
-      amount: charges.totalAmount,
-      charges,
-      stripePaymentIntentId: paymentIntent.id,
-      productTitle: product.title,
-    });
-
-    auctionProduct.status = 'sold';
-    auctionProduct.paymentStatus = 'paid';
-    auctionProduct.soldPrice = auctionProduct.highestBid.amount;
-    auctionProduct.pickupStatus = 'pending';
-    await auctionProduct.save();
-
-    await Product.findByIdAndUpdate(product._id, {
-      inventoryStatus: 'ready_for_pickup',
-    });
-
-    await Promise.all([
-      createNotification({
-        to: new Types.ObjectId(winner._id.toString()),
-        id: auctionProduct._id as Types.ObjectId,
-        type: 'auction_won',
-        message: `You won ${product.title}. Payment was collected successfully.`,
-      }),
-      createNotification({
-        to: new Types.ObjectId(winner._id.toString()),
-        id: invoice._id as Types.ObjectId,
-        type: 'payment_success',
-        message: `Payment successful for ${product.title}: $${charges.totalAmount.toFixed(2)}.`,
-      }),
-      notifyAuctionProductBidders(auctionProduct, {
-        type: 'auction_lost',
-        message: `Auction ended for ${product.title}. Another bidder won.`,
-        excludeUserId: winner._id.toString(),
-      }),
-    ]);
-
-    logger.info(
-      {
-        auctionProductId: auctionProduct._id.toString(),
-        invoiceId: invoice._id.toString(),
-      },
-      'Auction product payment succeeded',
-    );
-
-    return {
-      auctionProductId: auctionProduct._id.toString(),
-      status: auctionProduct.status,
-      paymentStatus: auctionProduct.paymentStatus,
-      message: 'Payment succeeded and item is ready for pickup',
-    };
   } catch (error: unknown) {
     const failureReason = buildErrorMessage(error);
 
@@ -576,6 +619,60 @@ const processPayment = async (
       message: `Payment failed: ${failureReason}. Retry scheduled.`,
     };
   }
+
+  // The customer has been charged. Nothing below may fall back to the "payment failed"
+  // path, because that would queue a retry and charge them a second time.
+  auctionProduct.status = 'sold';
+  auctionProduct.paymentStatus = 'paid';
+  auctionProduct.soldPrice = auctionProduct.highestBid.amount;
+  auctionProduct.pickupStatus = 'pending';
+  await auctionProduct.save();
+
+  await Product.findByIdAndUpdate(product._id, {
+    inventoryStatus: 'ready_for_pickup',
+  });
+
+  try {
+    const invoice = await invoiceService.createPaidInvoice({
+      auctionId: auctionProduct.auctionId.toString(),
+      productId: product._id.toString(),
+      customerId: winner._id.toString(),
+      inventoryId: product.inventoryId,
+      amount: charges.totalAmount,
+      charges,
+      stripePaymentIntentId: paymentIntent.id,
+      productTitle: product.title,
+    });
+
+    await notifyWinnerAndBidders({
+      auctionProduct,
+      winnerId: winner._id.toString(),
+      productTitle: product.title,
+      invoiceId: invoice._id as Types.ObjectId,
+      amount: charges.totalAmount,
+    });
+  } catch (error: unknown) {
+    logger.error(
+      {
+        auctionProductId: auctionProduct._id.toString(),
+        paymentIntentId: paymentIntent.id,
+        error: buildErrorMessage(error),
+      },
+      'Winner was charged but the invoice or notifications failed - needs manual follow-up',
+    );
+  }
+
+  logger.info(
+    { auctionProductId: auctionProduct._id.toString(), paymentIntentId: paymentIntent.id },
+    'Auction product payment succeeded',
+  );
+
+  return {
+    auctionProductId: auctionProduct._id.toString(),
+    status: auctionProduct.status,
+    paymentStatus: auctionProduct.paymentStatus,
+    message: 'Payment succeeded and item is ready for pickup',
+  };
 };
 
 /**
@@ -615,15 +712,7 @@ const processPendingPaymentRetries = async (): Promise<{
         if (result.success) {
           successCount++;
 
-          // Update AuctionProduct on successful retry
-          await AuctionProduct.findByIdAndUpdate(
-            retry.auctionProductId,
-            {
-              status: 'sold',
-              paymentStatus: 'paid',
-              lastPaymentRetryAt: new Date(),
-            },
-          );
+          await completeRetriedPayment(retry, result.paymentIntentId as string);
 
           logger.info(
             {
