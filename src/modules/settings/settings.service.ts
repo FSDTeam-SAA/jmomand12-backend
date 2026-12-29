@@ -40,6 +40,14 @@ const updateSettings = async (payload: Partial<ISettings>) => {
     }
     updateData.buyerPremiumPercent = buyerPremiumPercent;
   }
+  if (payload.pickupDays !== undefined) {
+    if (!Array.isArray(payload.pickupDays) || !payload.pickupDays.length) {
+      throw new AppError('Choose at least one pickup day', StatusCodes.BAD_REQUEST);
+    }
+    updateData.pickupDays = payload.pickupDays;
+  }
+  if (payload.pickupSlotMinutes !== undefined) updateData.pickupSlotMinutes = payload.pickupSlotMinutes;
+  if (payload.pickupClosedDates !== undefined) updateData.pickupClosedDates = payload.pickupClosedDates;
   if (payload.stateTaxState !== undefined) updateData.stateTaxState = payload.stateTaxState;
   if (payload.stateTaxLabel !== undefined) updateData.stateTaxLabel = payload.stateTaxLabel;
 

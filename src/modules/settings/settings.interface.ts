@@ -13,4 +13,7 @@ export interface ISettings {
   latePickupFeePercent?: number;
   // Buyer's premium % snapshotted onto newly published auctions (0 at launch)
   buyerPremiumPercent?: number;
+  pickupDays?: number[];
+  pickupSlotMinutes?: number;
+  pickupClosedDates?: string[];
 }

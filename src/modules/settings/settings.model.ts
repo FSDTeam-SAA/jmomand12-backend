@@ -51,6 +51,22 @@ const settingsSchema = new Schema<ISettings>(
       min: 0,
       max: 100,
     },
+    // 0 = Sunday ... 6 = Saturday
+    pickupDays: {
+      type: [{ type: Number, min: 0, max: 6 }],
+      default: [6, 0],
+    },
+    pickupSlotMinutes: {
+      type: Number,
+      default: 60,
+      min: 15,
+      max: 240,
+    },
+    // 'YYYY-MM-DD' days with no pickups (holidays)
+    pickupClosedDates: {
+      type: [String],
+      default: [],
+    },
     buyerPremiumPercent: {
       type: Number,
       default: 0,

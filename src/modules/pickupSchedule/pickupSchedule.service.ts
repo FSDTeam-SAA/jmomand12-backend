@@ -6,6 +6,8 @@ import AuctionProduct from '../AuctionProduct/AuctionProduct.model';
 import Product from '../product/product.model';
 import { User } from '../user/user.model';
 import Settings from '../settings/settings.model';
+import sendEmail from '../../utils/sendEmail';
+import { pickupOptions, todayInWarehouse } from '../../utils/pickupDays';
 
 const getAuctionPickupSchedule = async (auctionId: string) => {
   const auction = await Auction.findById(auctionId);
@@ -126,11 +128,93 @@ const findLotForPickupRequest = async ({
   return { auctionProduct, existingRequest: requestByLot.get(auctionProduct._id.toString()) };
 };
 
-// Dates are compared by calendar day only.
-const startOfDay = (value: string | Date) => {
-  const date = new Date(value);
-  date.setHours(0, 0, 0, 0);
-  return date;
+const getSettings = () =>
+  Settings.findOne({ key: 'platform' })
+    .select('pickupDays pickupSlotMinutes pickupClosedDates')
+    .lean();
+
+// The calendar offered for one auction: admin settings for days and slots, the auction
+// for daily hours.
+const optionsFor = async (auction: any) => {
+  const schedule = auction?.pickupSchedule;
+  if (!schedule) {
+    throw new AppError('Pickup schedule is not available.', StatusCodes.BAD_REQUEST);
+  }
+  const settings: any = await getSettings();
+  return pickupOptions({
+    closedAt: new Date(auction.endsAt),
+    dailyStartTime: schedule.dailyStartTime,
+    dailyEndTime: schedule.dailyEndTime,
+    pickupDays: settings?.pickupDays,
+    slotMinutes: settings?.pickupSlotMinutes,
+    closedDates: settings?.pickupClosedDates,
+  });
+};
+
+const getPickupOptions = async (auctionId: string) => {
+  const auction = await Auction.findById(auctionId);
+  if (!auction) {
+    throw new AppError('Auction not found', StatusCodes.NOT_FOUND);
+  }
+  const { regularDates, lateDates, deadline, timesFor } = await optionsFor(auction);
+  const times = Object.fromEntries(
+    [...regularDates, ...lateDates].map((date) => [date, timesFor(date)]),
+  );
+  return { regularDates, lateDates, deadline, times };
+};
+
+const formatDay = (day: string) =>
+  new Date(`${day.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-US', {
+    timeZone: 'UTC',
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+
+const formatSlot = (time: string) => {
+  const [hour, minute] = time.split(':').map(Number);
+  return `${hour % 12 || 12}:${String(minute).padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`;
+};
+
+const EMAIL_SUBJECTS: Record<string, string> = {
+  approved: 'Your pickup appointment is confirmed',
+  rescheduled: 'Your pickup appointment was rescheduled',
+  rejected: 'Your pickup request was declined',
+  cancelled: 'Your pickup appointment was cancelled',
+};
+
+// A mail problem must never undo the admin's decision.
+const notifyCustomer = async (id: string, kind: string) => {
+  if (!EMAIL_SUBJECTS[kind]) return;
+  try {
+    const request: any = await populateAdminSchedule(PickupSchedule.findById(id));
+    const to = request?.userId?.email;
+    if (!to) return;
+    const product = request.auctionProductId?.productId;
+    const when = `${formatDay(request.pickupDate)} at ${formatSlot(request.pickupTime)}`;
+    const confirmed = kind === 'approved' || kind === 'rescheduled';
+    const fee =
+      confirmed && request.feeStatus === 'due'
+        ? `<p>A late pickup fee of $${Number(request.feeAmount).toFixed(2)} is collected at the warehouse.</p>`
+        : '';
+
+    await sendEmail({
+      to,
+      subject: EMAIL_SUBJECTS[kind],
+      html: `
+        <div style="font-family: Arial, sans-serif; line-height:1.6;">
+          <p>Hello ${request.userId.firstName || ''},</p>
+          <p>${EMAIL_SUBJECTS[kind]}.</p>
+          <p><strong>Item:</strong> ${product?.title || 'Auction item'} (${product?.inventoryId || '-'})</p>
+          <p><strong>${confirmed ? 'Pickup' : 'Requested time'}:</strong> ${when}</p>
+          ${fee}
+          <p>${confirmed ? 'Please bring your pickup code.' : 'You can choose another time from your customer dashboard.'}</p>
+        </div>`,
+    });
+  } catch (error) {
+    console.error('Pickup email failed', error);
+  }
 };
 
 const requestForPickupSchedule = async ({
@@ -153,57 +237,24 @@ const requestForPickupSchedule = async ({
     throw new AppError('Auction not found', StatusCodes.NOT_FOUND);
   }
 
-  const schedule = auction.pickupSchedule;
-
-  if (!schedule) {
-    throw new AppError('Pickup schedule is not available.', StatusCodes.BAD_REQUEST);
-  }
-
-  // -----------------------------
-  // Validate pickup date / time
-  // -----------------------------
-  const selectedDate = startOfDay(pickupDate);
-
-  if (Number.isNaN(selectedDate.getTime())) {
-    throw new AppError('Please choose a valid pickup date.', StatusCodes.BAD_REQUEST);
-  }
-
-  if (selectedDate < startOfDay(new Date())) {
-    throw new AppError('Pickup date cannot be in the past.', StatusCodes.BAD_REQUEST);
-  }
-
-  // A date after the original window closes is allowed but carries the hold fee.
-  const isAfterWindow = selectedDate > startOfDay(schedule.endDate);
-
-  const [hour, minute] = pickupTime.split(':').map(Number);
-  if (!Number.isFinite(hour) || !Number.isFinite(minute)) {
-    throw new AppError('Please choose a valid pickup time.', StatusCodes.BAD_REQUEST);
-  }
-  const selectedMinutes = hour * 60 + minute;
-
-  const [startHour, startMinute] = schedule.dailyStartTime.split(':').map(Number);
-  const [endHour, endMinute] = schedule.dailyEndTime.split(':').map(Number);
-
-  const startMinutes = startHour * 60 + startMinute;
-  const endMinutes = endHour * 60 + endMinute;
-
-  const isValidTime =
-    startMinutes <= endMinutes
-      ? selectedMinutes >= startMinutes && selectedMinutes <= endMinutes
-      : selectedMinutes >= startMinutes || selectedMinutes <= endMinutes;
-
-  if (!isValidTime) {
-    throw new AppError(
-      'Selected pickup time is outside the daily pickup hours.',
-      StatusCodes.BAD_REQUEST,
-    );
-  }
-
   const { auctionProduct, existingRequest } = await findLotForPickupRequest({
     userId,
     auctionId,
     productId,
   });
+
+  const { regularDates, lateDates, deadline, timesFor } = await optionsFor(auction);
+  const isAfterWindow = lateDates.includes(pickupDate);
+
+  if (!isAfterWindow && !regularDates.includes(pickupDate)) {
+    throw new AppError(
+      `Please choose one of the offered pickup dates. Items are held until ${formatDay(deadline)}.`,
+      StatusCodes.BAD_REQUEST,
+    );
+  }
+  if (!timesFor(pickupDate).includes(pickupTime)) {
+    throw new AppError('Please choose one of the offered pickup time slots.', StatusCodes.BAD_REQUEST);
+  }
 
   const fee = await resolveHoldFee({ auctionProduct, isAfterWindow });
 
@@ -246,12 +297,8 @@ const getPickupFeePreview = async ({
     throw new AppError('Pickup schedule is not available.', StatusCodes.BAD_REQUEST);
   }
 
-  const selectedDate = startOfDay(pickupDate);
-  if (Number.isNaN(selectedDate.getTime())) {
-    throw new AppError('Please choose a valid pickup date.', StatusCodes.BAD_REQUEST);
-  }
-
-  const isAfterWindow = selectedDate > startOfDay(auction.pickupSchedule.endDate);
+  const { lateDates } = await optionsFor(auction);
+  const isAfterWindow = lateDates.includes(pickupDate);
   const { auctionProduct } = await findLotForPickupRequest({ userId, auctionId, productId });
   const fee = await resolveHoldFee({ auctionProduct, isAfterWindow });
 
@@ -321,6 +368,18 @@ const ITEM_PICKUP_STATUS: Record<string, 'ready_for_pickup' | 'pickup_scheduled'
   completed: 'completed',
 };
 
+const syncPickupStatus = async (auctionProductId: any, status: string) => {
+  const lot = await AuctionProduct.findByIdAndUpdate(auctionProductId, {
+    pickupStatus: LOT_PICKUP_STATUS[status],
+  });
+  if (lot) {
+    await Product.updateOne(
+      { _id: lot.productId },
+      { inventoryStatus: ITEM_PICKUP_STATUS[status] },
+    );
+  }
+};
+
 const updatePickupScheduleStatus = async (id: string, status: string) => {
   if (!ALLOWED_STATUSES.includes(status as (typeof ALLOWED_STATUSES)[number])) {
     throw new AppError(
@@ -343,6 +402,7 @@ const updatePickupScheduleStatus = async (id: string, status: string) => {
     );
   }
 
+  const changed = schedule.status !== status;
   schedule.status = status as (typeof ALLOWED_STATUSES)[number];
 
   // The hold fee becomes payable once the first alternate date is approved.
@@ -351,18 +411,49 @@ const updatePickupScheduleStatus = async (id: string, status: string) => {
   }
   await schedule.save();
 
-  const lot = await AuctionProduct.findByIdAndUpdate(schedule.auctionProductId, {
-    pickupStatus: LOT_PICKUP_STATUS[status],
-  });
-  if (lot) {
-    await Product.updateOne(
-      { _id: lot.productId },
-      { inventoryStatus: ITEM_PICKUP_STATUS[status] },
-    );
-  }
+  await syncPickupStatus(schedule.auctionProductId, status);
+  if (changed) await notifyCustomer(id, status);
 
   // Return the fully populated record, so the admin screen keeps showing
   // customer/product details after a status change.
+  return await populateAdminSchedule(PickupSchedule.findById(id));
+};
+
+// Staff may move a pickup to any upcoming date and time; the new slot is confirmed.
+const reschedulePickup = async (id: string, pickupDate: string, pickupTime: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(pickupDate || '') || !/^\d{2}:\d{2}$/.test(pickupTime || '')) {
+    throw new AppError('Please choose a pickup date and time.', StatusCodes.BAD_REQUEST);
+  }
+  if (pickupDate < todayInWarehouse()) {
+    throw new AppError('Pickup date cannot be in the past.', StatusCodes.BAD_REQUEST);
+  }
+
+  const schedule = await PickupSchedule.findById(id);
+  if (!schedule) {
+    throw new AppError('Pickup schedule not found.', StatusCodes.NOT_FOUND);
+  }
+  if (schedule.status === 'completed') {
+    throw new AppError('This item has already been picked up.', StatusCodes.BAD_REQUEST);
+  }
+
+  // Moving past the weekend adds the late fee unless one already applies.
+  if (!['due', 'collected', 'waived'].includes(schedule.feeStatus)) {
+    const auction: any = await Auction.findById(schedule.auctionId);
+    const { lateDates, deadline } = await optionsFor(auction);
+    const [lot] = await AuctionProduct.find({ _id: schedule.auctionProductId });
+    const isAfterWindow = lateDates.includes(pickupDate) || pickupDate > deadline;
+    const fee = await resolveHoldFee({ auctionProduct: lot, isAfterWindow });
+    schedule.set({ ...fee, feeStatus: fee.feeStatus === 'proposed' ? 'due' : fee.feeStatus });
+  }
+
+  schedule.pickupDate = pickupDate;
+  schedule.pickupTime = pickupTime;
+  schedule.status = 'approved';
+  await schedule.save();
+
+  await syncPickupStatus(schedule.auctionProductId, 'approved');
+  await notifyCustomer(id, 'rescheduled');
+
   return await populateAdminSchedule(PickupSchedule.findById(id));
 };
 
@@ -414,6 +505,8 @@ const pickupScheduleService = {
   updatePickupScheduleStatus,
   updatePickupFeeStatus,
   getPickupFeePreview,
+  getPickupOptions,
+  reschedulePickup,
 };
 
 export default pickupScheduleService;

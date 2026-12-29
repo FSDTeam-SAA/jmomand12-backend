@@ -126,7 +126,35 @@ const updatePickupFeeStatus = catchAsync(async (req, res) => {
   });
 });
 
+const getPickupOptions = catchAsync(async (req, res) => {
+  const result = await pickupScheduleService.getPickupOptions(String(req.query.auctionId || ''));
+
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: 'Pickup options retrieved successfully.',
+    data: result,
+  });
+});
+
+const reschedulePickup = catchAsync(async (req, res) => {
+  const result = await pickupScheduleService.reschedulePickup(
+    req.params.id as string,
+    req.body?.pickupDate,
+    req.body?.pickupTime,
+  );
+
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: 'Pickup rescheduled.',
+    data: result,
+  });
+});
+
 const pickupScheduleController = {
+  getPickupOptions,
+  reschedulePickup,
   getAuctionPickupSchedule,
   requestForPickupSchedule,
   getAllPickupSchedules,

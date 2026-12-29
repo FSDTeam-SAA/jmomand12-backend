@@ -1,3 +1,5 @@
+import AuctionProduct from '../AuctionProduct/AuctionProduct.model';
+import PickupSchedule from '../pickupSchedule/pickupSchedule.model';
 import crypto from 'crypto';
 import QRCode from 'qrcode';
 import { Types } from 'mongoose';
@@ -330,24 +332,51 @@ const markFailedInvoicePaid = async (params: {
   return invoice;
 };
 
+// Adds the pickup date, time and status of each auction invoice, read from the pickup request.
+const withPickupAppointments = async (invoices: any[]) => {
+  const auctionIds = invoices.map((invoice) => invoice.auction?._id).filter(Boolean);
+  if (!auctionIds.length) return invoices;
+
+  const lots = await AuctionProduct.find({ auctionId: { $in: auctionIds } }).select('auctionId productId');
+  const requests = await PickupSchedule.find({ auctionProductId: { $in: lots.map((lot) => lot._id) } });
+  const requestByLot = new Map(requests.map((r) => [String(r.auctionProductId), r]));
+  const lotByItem = new Map(lots.map((lot) => [`${lot.auctionId}:${lot.productId}`, String(lot._id)]));
+
+  return invoices.map((invoice) => {
+    const lotId = lotByItem.get(`${invoice.auction?._id}:${invoice.product?._id}`);
+    const request = lotId ? requestByLot.get(lotId) : undefined;
+    if (!request) return invoice;
+    return {
+      ...invoice.toJSON(),
+      pickupAppointment: {
+        date: request.pickupDate,
+        time: request.pickupTime,
+        status: request.status,
+      },
+    };
+  });
+};
+
 const getMyInvoices = async (email: string) => {
   const user = await User.findOne({ email });
   if (!user) {
     throw new AppError('User not found', StatusCodes.NOT_FOUND);
   }
 
-  return Invoice.find({ customer: user._id })
+  const invoices = await Invoice.find({ customer: user._id })
     .populate('product')
     .populate('auction')
     .sort({ createdAt: -1 });
+  return withPickupAppointments(invoices);
 };
 
 const getAllInvoices = async () => {
-  return Invoice.find()
+  const invoices = await Invoice.find()
     .populate('customer', 'firstName lastName email phone')
     .populate('product')
     .populate('auction')
     .sort({ createdAt: -1 });
+  return withPickupAppointments(invoices);
 };
 
 const invoiceService = {
