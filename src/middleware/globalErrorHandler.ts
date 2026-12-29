@@ -47,7 +47,7 @@ const globalErrorHandler: ErrorRequestHandler = (error, req, res, next) => {
   } //TODO : AppError custom error handling ->
   else if (error?.name === "MulterError") {
     const multerMessages: Record<string, string> = {
-      LIMIT_FILE_SIZE: "Image is too large. Maximum size is 15MB per file.",
+      LIMIT_FILE_SIZE: "Image is too large. Maximum size is 20MB per file.",
       LIMIT_FILE_COUNT: "Too many files uploaded.",
       LIMIT_UNEXPECTED_FILE: "Too many images. You can upload up to 10 product images.",
     };

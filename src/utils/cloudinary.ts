@@ -5,6 +5,7 @@ import path from 'path';
 import config from '../config';
 import logger from '../logger';
 import AppError from '../errors/AppError';
+import { fitImageForUpload } from './fitImage';
 
 // configure Cloudinary
 cloudinary.config({
@@ -14,7 +15,8 @@ cloudinary.config({
 });
 
 // upload file
-export const uploadToCloudinary = async (filePath: string, folder: string) => {
+export const uploadToCloudinary = async (originalPath: string, folder: string) => {
+  const filePath = await fitImageForUpload(originalPath);
   try {
     // HEIC/HEIF (iPhone/iPad) is only viewable in Safari, so store it as JPG.
     const isHeic = /^\.(heic|heif)$/i.test(path.extname(filePath));
@@ -34,6 +36,8 @@ export const uploadToCloudinary = async (filePath: string, folder: string) => {
     };
   } catch (error: any) {
     logger.error({ error, filePath, folder }, 'Cloudinary upload error');
+    // Request cleanup only knows the original path, so remove a resized copy here.
+    if (filePath !== originalPath) fs.rmSync(filePath, { force: true });
 
     const httpCode = error?.http_code || error?.statusCode;
 
