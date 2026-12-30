@@ -138,6 +138,8 @@ const confirmPickup = async (input: unknown, adminEmail: string) => {
     await AuctionProduct.updateOne({ _id: lot._id }, { pickupStatus: 'completed' });
     await Product.updateOne({ _id: lot.productId }, { inventoryStatus: 'completed' });
     await PickupSchedule.updateMany({ auctionProductId: lot._id }, { status: 'completed' });
+  } else if (view.type === 'buy_now') {
+    await PickupSchedule.updateMany({ orderId: doc._id }, { status: 'completed' });
   }
 
   return {

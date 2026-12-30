@@ -123,6 +123,7 @@ function buildWorld() {
   const orderService = loadTs('src/modules/order/order.service.ts', {
     '../../config': { default: { app: { frontendUrl: 'https://shop.test' } }, __esModule: true },
     '../../errors/AppError': AppError,
+    '../../utils/pickupDays': loadTs('src/utils/pickupDays.ts'),
     '../../utils/sendEmail': async (mail) => {
       (mail.subject.includes('Refunded') ? sent.refunds : sent.confirmations).push(mail);
     },

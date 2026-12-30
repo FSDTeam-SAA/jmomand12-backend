@@ -127,7 +127,17 @@ const updatePickupFeeStatus = catchAsync(async (req, res) => {
 });
 
 const getPickupOptions = catchAsync(async (req, res) => {
-  const result = await pickupScheduleService.getPickupOptions(String(req.query.auctionId || ''));
+  const { auctionId, orderId } = req.query;
+  let target: string | { orderId: string; userId?: string } = String(auctionId || '');
+  if (typeof orderId === 'string' && orderId) {
+    const isAdmin = req.user.role === USER_ROLE.ADMIN;
+    const user = isAdmin ? null : await User.findOne({ email: req.user.email }).select('_id');
+    if (!isAdmin && !user) {
+      throw new AppError('User not found', StatusCodes.NOT_FOUND);
+    }
+    target = { orderId, userId: user?._id.toString() };
+  }
+  const result = await pickupScheduleService.getPickupOptions(target);
 
   sendResponse(res, {
     statusCode: StatusCodes.OK,

@@ -12,6 +12,8 @@ import Product from '../product/product.model';
 import { User } from '../user/user.model';
 import Order from './order.model';
 import Settings from '../settings/settings.model';
+import PickupSchedule from '../pickupSchedule/pickupSchedule.model';
+import { buyNowDeadline, formatDay } from '../../utils/pickupDays';
 import logger from '../../logger';
 import { calculateBuyNowCharges } from './order.pricing';
 import {
@@ -63,6 +65,7 @@ const sendOrderConfirmationEmail = async (params: {
   stateTaxLabel?: string;
   pickupCode: string;
   pickupQrDataUrl?: string;
+  pickupDeadline?: string;
 }) => {
   const itemsList = params.items
     .map(
@@ -112,7 +115,9 @@ const sendOrderConfirmationEmail = async (params: {
         <p><strong>Pickup Code:</strong> ${params.pickupCode}</p>
         ${qr ? '<p><img alt="Pickup QR Code" src="cid:pickup-qr" width="180" height="180" /></p>' : ''}
         ${barcodes}
-        <p>Please schedule your pickup from your customer dashboard before visiting the warehouse.</p>
+        <p>Please schedule your pickup from your customer dashboard before visiting the warehouse.${
+          params.pickupDeadline ? ` Please collect your order by <strong>${params.pickupDeadline}</strong>.` : ''
+        }</p>
       </div>
     `,
     attachments,
@@ -534,6 +539,12 @@ const processCheckoutSessionCompleted = async (session: Stripe.Checkout.Session)
       stateTaxLabel: order.stateTaxLabel,
       pickupCode: order.pickupCode,
       pickupQrDataUrl: order.pickupQrDataUrl,
+      pickupDeadline: formatDay(
+        buyNowDeadline(
+          order.paidAt ?? new Date(),
+          (await getPlatformSettings())?.buyNowPickupDays,
+        ),
+      ),
     });
   }
 
@@ -632,22 +643,46 @@ const verifySession = async (email: string, sessionId: string) => {
   return { status: latest?.status ?? order.status, orderNumber: order.orderNumber };
 };
 
+// Adds each paid order's pickup request and last day to collect.
+const withPickup = async (orders: any[]) => {
+  const paid = orders.filter((order) => order.status === 'paid');
+  if (!paid.length) return orders;
+
+  const settings: any = await getPlatformSettings();
+  const requests = await PickupSchedule.find({ orderId: { $in: paid.map((order) => order._id) } });
+  const requestByOrder = new Map(requests.map((r: any) => [String(r.orderId), r]));
+
+  return orders.map((order) => {
+    if (order.status !== 'paid') return order;
+    const request: any = requestByOrder.get(String(order._id));
+    return {
+      ...order.toJSON(),
+      pickupDeadline: buyNowDeadline(new Date(order.paidAt ?? order.createdAt), settings?.buyNowPickupDays),
+      ...(request && {
+        pickupAppointment: { date: request.pickupDate, time: request.pickupTime, status: request.status },
+      }),
+    };
+  });
+};
+
 const getMyOrders = async (email: string) => {
   const user = await User.findOne({ email });
   if (!user) {
     throw new AppError('User not found', StatusCodes.NOT_FOUND);
   }
 
-  return Order.find({ customer: user._id })
-    .populate('items.product')
-    .sort({ createdAt: -1 });
+  return withPickup(
+    await Order.find({ customer: user._id }).populate('items.product').sort({ createdAt: -1 }),
+  );
 };
 
 const getAllOrders = async () => {
-  return Order.find()
-    .populate('customer', 'firstName lastName email phone')
-    .populate('items.product')
-    .sort({ createdAt: -1 });
+  return withPickup(
+    await Order.find()
+      .populate('customer', 'firstName lastName email phone')
+      .populate('items.product')
+      .sort({ createdAt: -1 }),
+  );
 };
 
 const orderService = {

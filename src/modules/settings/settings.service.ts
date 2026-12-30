@@ -48,6 +48,15 @@ const updateSettings = async (payload: Partial<ISettings>) => {
   }
   if (payload.pickupSlotMinutes !== undefined) updateData.pickupSlotMinutes = payload.pickupSlotMinutes;
   if (payload.pickupClosedDates !== undefined) updateData.pickupClosedDates = payload.pickupClosedDates;
+  if (payload.buyNowPickupDays !== undefined) updateData.buyNowPickupDays = payload.buyNowPickupDays;
+  if (payload.buyNowPickupStartTime !== undefined || payload.buyNowPickupEndTime !== undefined) {
+    const { buyNowPickupStartTime: start, buyNowPickupEndTime: end } = payload;
+    if (!start || !end || start >= end) {
+      throw new AppError('Buy Now pickup must open before it closes', StatusCodes.BAD_REQUEST);
+    }
+    updateData.buyNowPickupStartTime = start;
+    updateData.buyNowPickupEndTime = end;
+  }
   if (payload.stateTaxState !== undefined) updateData.stateTaxState = payload.stateTaxState;
   if (payload.stateTaxLabel !== undefined) updateData.stateTaxLabel = payload.stateTaxLabel;
 

@@ -67,6 +67,22 @@ const settingsSchema = new Schema<ISettings>(
       type: [String],
       default: [],
     },
+    buyNowPickupDays: {
+      type: Number,
+      default: 10,
+      min: 1,
+      max: 90,
+    },
+    buyNowPickupStartTime: {
+      type: String,
+      default: '08:00',
+      match: /^([01]\d|2[0-3]):[0-5]\d$/,
+    },
+    buyNowPickupEndTime: {
+      type: String,
+      default: '15:00',
+      match: /^([01]\d|2[0-3]):[0-5]\d$/,
+    },
     buyerPremiumPercent: {
       type: Number,
       default: 0,

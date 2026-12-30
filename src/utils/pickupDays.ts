@@ -28,6 +28,16 @@ const addDays = (day: string, count: number) => {
   return date.toISOString().slice(0, 10);
 };
 
+// 'YYYY-MM-DD' as "Saturday, January 2, 2027"
+export const formatDay = (day: string) =>
+  new Date(`${day.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-US', {
+    timeZone: 'UTC',
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+
 const weekday = (day: string) => new Date(`${day}T00:00:00Z`).getUTCDay();
 
 const toMinutes = (time: string) => {
@@ -37,6 +47,20 @@ const toMinutes = (time: string) => {
 
 const toTime = (minutes: number) =>
   `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+
+// Time slots of one day; slots that already started today are left out.
+const slotsBetween = (
+  start: string,
+  end: string,
+  slotMinutes: number,
+  current: { day: string; minutes: number },
+) => {
+  const step = slotMinutes > 0 ? slotMinutes : DEFAULT_SLOT_MINUTES;
+  const slots: string[] = [];
+  for (let m = toMinutes(start); m < toMinutes(end); m += step) slots.push(toTime(m));
+  return (date: string) =>
+    date === current.day ? slots.filter((slot) => toMinutes(slot) > current.minutes) : slots;
+};
 
 // Regular pickup: the first run of pickup days after the auction closes (the upcoming
 // weekend). Late pickup: the seven days after it, with the hold fee. After that the item
@@ -78,12 +102,7 @@ export const pickupOptions = ({
   const deadline = addDays(block[block.length - 1], 7);
   const week = Array.from({ length: 7 }, (_, i) => addDays(block[block.length - 1], i + 1));
 
-  const step = slotMinutes > 0 ? slotMinutes : DEFAULT_SLOT_MINUTES;
-  const slots: string[] = [];
-  for (let m = toMinutes(dailyStartTime); m < toMinutes(dailyEndTime); m += step) slots.push(toTime(m));
-
-  const timesFor = (date: string) =>
-    date === current.day ? slots.filter((slot) => toMinutes(slot) > current.minutes) : slots;
+  const timesFor = slotsBetween(dailyStartTime, dailyEndTime, slotMinutes, current);
 
   const offered = (date: string) =>
     date >= current.day && !closed.has(date) && timesFor(date).length > 0;
@@ -94,4 +113,46 @@ export const pickupOptions = ({
     deadline,
     timesFor,
   };
+};
+
+export const DEFAULT_BUY_NOW_PICKUP_DAYS = 10;
+export const DEFAULT_BUY_NOW_START = '08:00';
+export const DEFAULT_BUY_NOW_END = '15:00';
+
+export const buyNowDeadline = (paidAt: Date, holdDays = DEFAULT_BUY_NOW_PICKUP_DAYS) =>
+  addDays(zoned(paidAt).day, holdDays);
+
+// Buy Now pickup: every pickup day until the deadline, with no late fee.
+export const buyNowPickupOptions = ({
+  paidAt,
+  settings,
+  now = new Date(),
+}: {
+  paidAt: Date;
+  settings?: {
+    pickupDays?: number[];
+    pickupSlotMinutes?: number;
+    pickupClosedDates?: string[];
+    buyNowPickupDays?: number;
+    buyNowPickupStartTime?: string;
+    buyNowPickupEndTime?: string;
+  } | null;
+  now?: Date;
+}) => {
+  const days = settings?.pickupDays?.length ? settings.pickupDays : DEFAULT_PICKUP_DAYS;
+  const closed = new Set(settings?.pickupClosedDates ?? []);
+  const current = zoned(now);
+  const deadline = buyNowDeadline(paidAt, settings?.buyNowPickupDays);
+  const timesFor = slotsBetween(
+    settings?.buyNowPickupStartTime ?? DEFAULT_BUY_NOW_START,
+    settings?.buyNowPickupEndTime ?? DEFAULT_BUY_NOW_END,
+    settings?.pickupSlotMinutes ?? DEFAULT_SLOT_MINUTES,
+    current,
+  );
+
+  const regularDates: string[] = [];
+  for (let day = current.day; day <= deadline; day = addDays(day, 1)) {
+    if (days.includes(weekday(day)) && !closed.has(day) && timesFor(day).length) regularDates.push(day);
+  }
+  return { regularDates, lateDates: [] as string[], deadline, timesFor };
 };

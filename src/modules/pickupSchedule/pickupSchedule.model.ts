@@ -1,5 +1,9 @@
 import mongoose, { Schema, Types } from 'mongoose';
 
+const requiredForAuction = function (this: any) {
+  return !this.orderId;
+};
+
 const PickupScheduleSchema = new Schema(
   {
     userId: {
@@ -7,15 +11,20 @@ const PickupScheduleSchema = new Schema(
       ref: 'User',
       required: true,
     },
+    // Set for a Buy Now order; auction pickups use the two auction fields instead.
+    orderId: {
+      type: Types.ObjectId,
+      ref: 'Order',
+    },
     auctionId: {
       type: Types.ObjectId,
       ref: 'Auction',
-      required: true,
+      required: requiredForAuction,
     },
     auctionProductId: {
       type: Types.ObjectId,
       ref: 'AuctionProduct',
-      required: true,
+      required: requiredForAuction,
     },
     status: {
       type: String,
@@ -50,6 +59,12 @@ const PickupScheduleSchema = new Schema(
     },
   },
   { timestamps: true, versionKey: false },
+);
+
+// One request per Buy Now order, even if the customer submits twice at once.
+PickupScheduleSchema.index(
+  { orderId: 1 },
+  { unique: true, partialFilterExpression: { orderId: { $exists: true } } },
 );
 
 const PickupSchedule = mongoose.model('PickupSchedule', PickupScheduleSchema);

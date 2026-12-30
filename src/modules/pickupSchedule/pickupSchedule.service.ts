@@ -7,7 +7,8 @@ import Product from '../product/product.model';
 import { User } from '../user/user.model';
 import Settings from '../settings/settings.model';
 import sendEmail from '../../utils/sendEmail';
-import { pickupOptions, todayInWarehouse } from '../../utils/pickupDays';
+import Order from '../order/order.model';
+import { buyNowPickupOptions, formatDay, pickupOptions, todayInWarehouse } from '../../utils/pickupDays';
 
 const getAuctionPickupSchedule = async (auctionId: string) => {
   const auction = await Auction.findById(auctionId);
@@ -114,7 +115,7 @@ const findLotForPickupRequest = async ({
     auctionProductId: { $in: openLots.map((lot) => lot._id) },
   });
   const requestByLot = new Map(
-    existingRequests.map((request) => [request.auctionProductId.toString(), request]),
+    existingRequests.map((request) => [String(request.auctionProductId), request]),
   );
 
   const auctionProduct =
@@ -130,7 +131,9 @@ const findLotForPickupRequest = async ({
 
 const getSettings = () =>
   Settings.findOne({ key: 'platform' })
-    .select('pickupDays pickupSlotMinutes pickupClosedDates')
+    .select(
+      'pickupDays pickupSlotMinutes pickupClosedDates buyNowPickupDays buyNowPickupStartTime buyNowPickupEndTime',
+    )
     .lean();
 
 // The calendar offered for one auction: admin settings for days and slots, the auction
@@ -151,26 +154,41 @@ const optionsFor = async (auction: any) => {
   });
 };
 
-const getPickupOptions = async (auctionId: string) => {
+const optionsForOrder = async (order: any) =>
+  buyNowPickupOptions({
+    paidAt: new Date(order.paidAt ?? order.createdAt),
+    settings: (await getSettings()) as any,
+  });
+
+// Without a userId (admin) any order can be read.
+const findOrder = async (orderId: string, userId?: string) => {
+  const order: any = await Order.findOne({ _id: orderId, ...(userId ? { customer: userId } : {}) });
+  if (!order) {
+    throw new AppError('Order not found', StatusCodes.NOT_FOUND);
+  }
+  return order;
+};
+
+const auctionOptions = async (auctionId: string) => {
   const auction = await Auction.findById(auctionId);
   if (!auction) {
     throw new AppError('Auction not found', StatusCodes.NOT_FOUND);
   }
-  const { regularDates, lateDates, deadline, timesFor } = await optionsFor(auction);
+  return optionsFor(auction);
+};
+
+const getPickupOptions = async (
+  target: string | { orderId: string; userId?: string },
+) => {
+  const { regularDates, lateDates, deadline, timesFor } =
+    typeof target === 'string'
+      ? await auctionOptions(target)
+      : await optionsForOrder(await findOrder(target.orderId, target.userId));
   const times = Object.fromEntries(
     [...regularDates, ...lateDates].map((date) => [date, timesFor(date)]),
   );
   return { regularDates, lateDates, deadline, times };
 };
-
-const formatDay = (day: string) =>
-  new Date(`${day.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-US', {
-    timeZone: 'UTC',
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  });
 
 const formatSlot = (time: string) => {
   const [hour, minute] = time.split(':').map(Number);
@@ -191,7 +209,11 @@ const notifyCustomer = async (id: string, kind: string) => {
     const request: any = await populateAdminSchedule(PickupSchedule.findById(id));
     const to = request?.userId?.email;
     if (!to) return;
-    const product = request.auctionProductId?.productId;
+    const item = request.orderId
+      ? (request.orderId.items ?? [])
+          .map((i: any) => `${i.product?.title || 'Item'} x ${i.quantity} (${i.product?.inventoryId || '-'})`)
+          .join(', ')
+      : `${request.auctionProductId?.productId?.title || 'Auction item'} (${request.auctionProductId?.productId?.inventoryId || '-'})`;
     const when = `${formatDay(request.pickupDate)} at ${formatSlot(request.pickupTime)}`;
     const confirmed = kind === 'approved' || kind === 'rescheduled';
     const fee =
@@ -206,7 +228,7 @@ const notifyCustomer = async (id: string, kind: string) => {
         <div style="font-family: Arial, sans-serif; line-height:1.6;">
           <p>Hello ${request.userId.firstName || ''},</p>
           <p>${EMAIL_SUBJECTS[kind]}.</p>
-          <p><strong>Item:</strong> ${product?.title || 'Auction item'} (${product?.inventoryId || '-'})</p>
+          <p><strong>Item:</strong> ${item}</p>
           <p><strong>${confirmed ? 'Pickup' : 'Requested time'}:</strong> ${when}</p>
           ${fee}
           <p>${confirmed ? 'Please bring your pickup code.' : 'You can choose another time from your customer dashboard.'}</p>
@@ -217,19 +239,74 @@ const notifyCustomer = async (id: string, kind: string) => {
   }
 };
 
+const requestForOrder = async ({
+  userId,
+  orderId,
+  pickupDate,
+  pickupTime,
+}: {
+  userId: string;
+  orderId: string;
+  pickupDate: string;
+  pickupTime: string;
+}) => {
+  const order = await findOrder(orderId, userId);
+  if (order.status !== 'paid') {
+    throw new AppError('Please complete payment before requesting pickup.', StatusCodes.BAD_REQUEST);
+  }
+  if (order.pickedUpAt) {
+    throw new AppError('This order has already been picked up.', StatusCodes.CONFLICT);
+  }
+
+  const { regularDates, deadline, timesFor } = await optionsForOrder(order);
+  if (!regularDates.includes(pickupDate)) {
+    throw new AppError(
+      `Please choose one of the offered pickup dates. Online booking for this order is open until ${formatDay(deadline)}.`,
+      StatusCodes.BAD_REQUEST,
+    );
+  }
+  if (!timesFor(pickupDate).includes(pickupTime)) {
+    throw new AppError('Please choose one of the offered pickup time slots.', StatusCodes.BAD_REQUEST);
+  }
+
+  const existing = await PickupSchedule.findOne({ orderId: order._id });
+  if (existing) {
+    if (!isResubmittable(existing.status)) {
+      throw new AppError('Pickup request already exists.', StatusCodes.CONFLICT);
+    }
+    existing.set({ pickupDate, pickupTime, status: 'requested' });
+    await existing.save();
+    return existing;
+  }
+  return PickupSchedule.create({
+    userId,
+    orderId: order._id,
+    pickupDate,
+    pickupTime,
+    status: 'requested',
+  });
+};
+
 const requestForPickupSchedule = async ({
   userId,
   auctionId,
+  orderId,
   productId,
   pickupDate,
   pickupTime,
 }: {
   userId: string;
-  auctionId: string;
+  auctionId?: string;
+  orderId?: string;
   productId?: string;
   pickupDate: string;
   pickupTime: string;
 }) => {
+  if (orderId) return requestForOrder({ userId, orderId: String(orderId), pickupDate, pickupTime });
+  if (!auctionId) {
+    throw new AppError('auctionId or orderId is required', StatusCodes.BAD_REQUEST);
+  }
+
   // Find auction
   const auction = await Auction.findById(auctionId);
 
@@ -320,6 +397,14 @@ const populateAdminSchedule = (query: any) =>
         path: 'productId',
         select: 'title inventoryId images category categoryImage condition price',
       },
+    })
+    .populate({
+      path: 'orderId',
+      select: 'orderNumber totalAmount status paidAt pickedUpAt items',
+      populate: {
+        path: 'items.product',
+        select: 'title inventoryId images category categoryImage condition price',
+      },
     });
 
 const getAllPickupSchedules = async () => {
@@ -334,7 +419,8 @@ const getMyRequestForPickupProduct = async (email: string) => {
     throw new AppError('User not found', StatusCodes.NOT_FOUND);
   }
 
-  return await PickupSchedule.find({ userId: user._id })
+  // Buy Now requests are returned with the order itself (GET /orders/me).
+  return await PickupSchedule.find({ userId: user._id, orderId: null })
     .populate('userId', 'firstName lastName email image')
     .populate('auctionId', 'auctionId title status')
     .populate({
@@ -380,6 +466,25 @@ const syncPickupStatus = async (auctionProductId: any, status: string) => {
   }
 };
 
+// Buy Now orders have no auction lot; collection is recorded on the order.
+const syncStatus = async (schedule: any, status: string) => {
+  if (!schedule.orderId) return syncPickupStatus(schedule.auctionProductId, status);
+  if (status === 'completed') {
+    await Order.updateOne(
+      { _id: schedule.orderId, pickedUpAt: null },
+      { $set: { pickedUpAt: new Date() } },
+    );
+  }
+};
+
+const assertOrderNotCollected = async (schedule: any) => {
+  if (!schedule.orderId) return;
+  const order: any = await Order.findById(schedule.orderId);
+  if (order?.pickedUpAt) {
+    throw new AppError('This order has already been picked up.', StatusCodes.CONFLICT);
+  }
+};
+
 const updatePickupScheduleStatus = async (id: string, status: string) => {
   if (!ALLOWED_STATUSES.includes(status as (typeof ALLOWED_STATUSES)[number])) {
     throw new AppError(
@@ -402,6 +507,8 @@ const updatePickupScheduleStatus = async (id: string, status: string) => {
     );
   }
 
+  if (status !== 'completed') await assertOrderNotCollected(schedule);
+
   const changed = schedule.status !== status;
   schedule.status = status as (typeof ALLOWED_STATUSES)[number];
 
@@ -411,7 +518,7 @@ const updatePickupScheduleStatus = async (id: string, status: string) => {
   }
   await schedule.save();
 
-  await syncPickupStatus(schedule.auctionProductId, status);
+  await syncStatus(schedule, status);
   if (changed) await notifyCustomer(id, status);
 
   // Return the fully populated record, so the admin screen keeps showing
@@ -436,8 +543,10 @@ const reschedulePickup = async (id: string, pickupDate: string, pickupTime: stri
     throw new AppError('This item has already been picked up.', StatusCodes.BAD_REQUEST);
   }
 
-  // Moving past the weekend adds the late fee unless one already applies.
-  if (!['due', 'collected', 'waived'].includes(schedule.feeStatus)) {
+  await assertOrderNotCollected(schedule);
+
+  // Moving past the weekend adds the late fee unless one already applies. Auctions only.
+  if (!schedule.orderId && !['due', 'collected', 'waived'].includes(schedule.feeStatus)) {
     const auction: any = await Auction.findById(schedule.auctionId);
     const { lateDates, deadline } = await optionsFor(auction);
     const [lot] = await AuctionProduct.find({ _id: schedule.auctionProductId });
@@ -451,7 +560,7 @@ const reschedulePickup = async (id: string, pickupDate: string, pickupTime: stri
   schedule.status = 'approved';
   await schedule.save();
 
-  await syncPickupStatus(schedule.auctionProductId, 'approved');
+  await syncStatus(schedule, 'approved');
   await notifyCustomer(id, 'rescheduled');
 
   return await populateAdminSchedule(PickupSchedule.findById(id));

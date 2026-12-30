@@ -16,4 +16,8 @@ export interface ISettings {
   pickupDays?: number[];
   pickupSlotMinutes?: number;
   pickupClosedDates?: string[];
+  // Buy Now orders: days to collect after payment, and daily pickup hours ('HH:mm')
+  buyNowPickupDays?: number;
+  buyNowPickupStartTime?: string;
+  buyNowPickupEndTime?: string;
 }

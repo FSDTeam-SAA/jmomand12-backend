@@ -189,3 +189,11 @@ test('a customer cannot request pickup for an item that was already handed over'
     { statusCode: 409, message: /already been picked up/ },
   );
 });
+
+test('confirming a Buy Now pickup by code completes its pickup request', async () => {
+  const world = buildWorld();
+  world.PickupSchedule.docs.push({ orderId: world.Order.docs[0]._id, status: 'approved' });
+  await world.service.confirmPickup('BBBB2222', world.admin.email);
+  assert.ok(world.Order.docs[0].pickedUpAt);
+  assert.equal(world.PickupSchedule.docs[0].status, 'completed');
+});
