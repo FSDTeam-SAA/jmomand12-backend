@@ -13,6 +13,23 @@ import { enqueueOutbidEmailNotification } from '../../queues/outbid-email.produc
 import { emitAuctionBidUpdate } from '../../socket/notification.service';
 import { invalidateCachePattern } from '../../utils/redis.cache';
 
+const EXTENSION_WINDOW_MS = 60 * 1000;
+const EXTENSION_MS = 59 * 1000;
+
+// Anti-sniping: an accepted bid in the last minute pushes the closing time back. Only a
+// still-active auction is extended, so one that just closed is never changed.
+const extendIfClosing = async (auctionId: Types.ObjectId, endsAt: Date, bidAt: number) => {
+  const remainingMs = endsAt.getTime() - bidAt;
+  if (remainingMs <= 0 || remainingMs > EXTENSION_WINDOW_MS) return endsAt;
+
+  const extended = await Auction.findOneAndUpdate(
+    { _id: auctionId, status: 'active' },
+    { $set: { endsAt: new Date(endsAt.getTime() + EXTENSION_MS) } },
+    { new: true },
+  );
+  return extended?.endsAt ?? endsAt;
+};
+
 const addBid = async (email: string, payload: any) => {
   // Find user
   const { auctionProductId, amount } = payload;
@@ -47,15 +64,7 @@ const addBid = async (email: string, payload: any) => {
     throw new AppError('Associated auction not found', StatusCodes.NOT_FOUND);
   }
 
-  // Anti-sniping check: extend timer by 59 seconds if bid is placed within last 1 minute (60s)
   const now = Date.now();
-  let timeRemainingMs = auction.endsAt.getTime() - now;
-
-  if (timeRemainingMs > 0 && timeRemainingMs <= 60 * 1000) {
-    auction.endsAt = new Date(auction.endsAt.getTime() + 59 * 1000);
-    await auction.save();
-    timeRemainingMs = auction.endsAt.getTime() - now;
-  }
 
   // Calculate minimum bid
   const minimumBid =
@@ -130,6 +139,10 @@ const addBid = async (email: string, payload: any) => {
     );
   }
 
+  // The bid is accepted from here on, so it may extend the auction
+  let endsAt = await extendIfClosing(auctionProduct.auctionId, auction.endsAt, now);
+  const timeRemainingMs = endsAt.getTime() - now;
+
   // Previous winning bid becomes false
   await Bid.updateMany(
     {
@@ -160,7 +173,7 @@ const addBid = async (email: string, payload: any) => {
     productId: auctionProduct.productId.toString(),
     amount,
     minimumNextBid: amount + auctionProduct.bidIncrement,
-    endsAt: auction.endsAt,
+    endsAt,
     placedAt: new Date(),
   });
 
@@ -211,12 +224,7 @@ const addBid = async (email: string, payload: any) => {
     await Bid.findByIdAndUpdate(bid._id, { isWinningBid: false });
 
     // Anti-sniping check for system bid
-    const currentNow = Date.now();
-    const systemTimeRemainingMs = auction.endsAt.getTime() - currentNow;
-    if (systemTimeRemainingMs > 0 && systemTimeRemainingMs <= 60 * 1000) {
-      auction.endsAt = new Date(auction.endsAt.getTime() + 59 * 1000);
-      await auction.save();
-    }
+    endsAt = await extendIfClosing(auctionProduct.auctionId, endsAt, Date.now());
 
     emitAuctionBidUpdate(auctionProduct.auctionId.toString(), {
       auctionId: auctionProduct.auctionId.toString(),
@@ -224,7 +232,7 @@ const addBid = async (email: string, payload: any) => {
       productId: auctionProduct.productId.toString(),
       amount: systemAmount,
       minimumNextBid: systemAmount + auctionProduct.bidIncrement,
-      endsAt: auction.endsAt,
+      endsAt,
       placedAt: new Date(),
     });
   }

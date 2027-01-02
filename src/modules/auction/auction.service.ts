@@ -15,6 +15,7 @@ import { notifyBiddersOfCancellation } from './auction-cancellation.service';
 import Invoice from '../invoice/invoice.model';
 import PickupSchedule from '../pickupSchedule/pickupSchedule.model';
 
+import { addDays, warehouseTimeToDate } from '../../utils/pickupDays';
 import { getCache, setCache, getOrFetchWithCache, invalidateCachePattern } from '../../utils/redis.cache';
 
 const AUCTION_PUBLISHABLE_STATUSES = ['available', 'unsold'] as const;
@@ -127,7 +128,7 @@ const validateAuctionPayload = (payload: any) => {
   if (!schedule?.startDate || !schedule?.startTime) {
     fail('Please select the auction start date and time.');
   }
-  if (Number.isNaN(new Date(`${schedule.startDate}T${schedule.startTime}:00`).getTime())) {
+  if (Number.isNaN(warehouseTimeToDate(schedule.startDate, schedule.startTime).getTime())) {
     fail('Please choose a valid auction start date and time.');
   }
   if (!isWholeDays(schedule.durationInDays)) {
@@ -137,6 +138,12 @@ const validateAuctionPayload = (payload: any) => {
   const startingBid = payload.startingBid;
   if (!Number.isFinite(startingBid) || startingBid < 0) {
     fail('Starting bid must be 0 or more.');
+  }
+  // Optional: starting bids for individual items, by product ID. Other items use startingBid.
+  const itemIds = new Set((payload.products ?? []).map(String));
+  for (const [productId, bid] of Object.entries(payload.startingBids ?? {})) {
+    if (!itemIds.has(productId)) fail('A starting bid was set for an item that is not in this auction.');
+    if (!Number.isFinite(bid) || (bid as number) < 0) fail('Each item starting bid must be 0 or more.');
   }
   if (!Number.isFinite(payload.bidIncrement) || payload.bidIncrement < 1) {
     fail('Bid increment must be at least $1.');
@@ -235,13 +242,10 @@ const createAuction = async (payload: any, email: string) => {
     );
   }
 
-  const startsAt = new Date(
-    `${payload.auctionSchedule.startDate}T${payload.auctionSchedule.startTime}:00`,
-  );
-
-  const endsAt = new Date(startsAt);
-
-  endsAt.setDate(endsAt.getDate() + payload.auctionSchedule.durationInDays);
+  // The admin enters New York time, whatever time zone the server runs in.
+  const { startDate, startTime, durationInDays } = payload.auctionSchedule;
+  const startsAt = warehouseTimeToDate(startDate, startTime);
+  const endsAt = warehouseTimeToDate(addDays(startDate, durationInDays), startTime);
 
   const status = resolveAuctionStatus(startsAt, endsAt);
   const buyerPremiumEnabled = Boolean(payload.buyerPremiumEnabled);
@@ -280,7 +284,7 @@ const createAuction = async (payload: any, email: string) => {
       return {
         auctionId: auction._id,
         productId: product._id,
-        startingBid: payload.startingBid,
+        startingBid: payload.startingBids?.[String(product._id)] ?? payload.startingBid,
         ...(effectiveReservePrice != null ? { reservePrice: effectiveReservePrice } : {}),
         bidIncrement: payload.bidIncrement,
         status: auction.status,

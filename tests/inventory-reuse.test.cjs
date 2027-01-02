@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const ts = require('typescript');
 const { Types } = require('mongoose');
+const { loadTs } = require('./helpers/load-ts.cjs');
 
 // Exercise the actual services with in-memory persistence and no external side effects.
 function loadService(relativePath, dependencies) {
@@ -73,6 +74,7 @@ for (const amount of [0, 100]) {
       async populate() { return this; },
     };
     const auctionService = loadService('src/modules/auction/auction.service.ts', {
+      '../../utils/pickupDays': loadTs('src/utils/pickupDays.ts'),
       '../product/product.model': productModel,
       '../user/user.model': { User: { findOne: async () => ({}) } },
       // new auctions snapshot the admin buyer's premium (0% by default)
@@ -86,9 +88,8 @@ for (const amount of [0, 100]) {
       },
     });
     const start = new Date(Date.now() - 60 * 60 * 1000);
-    // Service interprets these fields as local time.
-    const date = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`;
-    const time = `${String(start.getHours()).padStart(2, '0')}:${String(start.getMinutes()).padStart(2, '0')}`;
+    // The service reads these fields as New York time.
+    const [date, time] = start.toLocaleString('sv-SE', { timeZone: 'America/New_York' }).slice(0, 16).split(' ');
     await auctionService.createAuction({
       products: [String(product._id)], title: 'Auction #2', startingBid: 10, bidIncrement: 1,
       auctionSchedule: { startDate: date, startTime: time, durationInDays: 2 },

@@ -1257,6 +1257,7 @@ const openApiDocumentBase = {
         description:
           'Create a new auction with one or more products. Each product gets an AuctionProduct entry. ' +
           'The `reservePrice` is optional per-product pricing floor for bidding. ' +
+          '`startingBids` optionally sets a starting bid per product ID; other products use `startingBid`. ' +
           'Products must have inventoryStatus "available" or "unsold" to be included.',
         requestBody: {
           required: true,
@@ -1270,6 +1271,7 @@ const openApiDocumentBase = {
               durationInDays: 1,
             },
             startingBid: 1,
+            startingBids: { productObjectId: 20 },
             bidIncrement: 5,
             reservePrice: 150,
             pickupSchedule: {

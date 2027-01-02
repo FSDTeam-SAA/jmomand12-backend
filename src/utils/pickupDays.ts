@@ -22,7 +22,20 @@ const zoned = (date: Date) => {
 
 export const todayInWarehouse = (now = new Date()) => zoned(now).day;
 
-const addDays = (day: string, count: number) => {
+// A 'YYYY-MM-DD' day and 'HH:mm' time on the warehouse clock, as an exact moment.
+export const warehouseTimeToDate = (day: string, time: string) => {
+  const target = Date.parse(`${day}T${time}:00Z`);
+  if (Number.isNaN(target)) return new Date(NaN);
+  let moment = target;
+  // The second pass corrects the offset when the clocks change that day.
+  for (let i = 0; i < 2; i += 1) {
+    const clock = zoned(new Date(moment));
+    moment += target - (Date.parse(`${clock.day}T00:00:00Z`) + clock.minutes * 60_000);
+  }
+  return new Date(moment);
+};
+
+export const addDays = (day: string, count: number) => {
   const date = new Date(`${day}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() + count);
   return date.toISOString().slice(0, 10);
